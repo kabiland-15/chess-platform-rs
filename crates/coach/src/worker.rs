@@ -291,7 +291,12 @@ impl Worker {
         if job.attempts > MAX_ATTEMPTS {
             let why = format!("given up on after {} attempts", job.attempts - 1);
             self.store.kill_job(job.id, &self.id, &why, now).await?;
-            logbook::job!(warn, "coach", "{} {} {why}", job.source_kind, job.source_id);
+            job_log(
+                "warn",
+                format!("{} {} {why}", job.source_kind, job.source_id),
+                job.id,
+                &self.id,
+            );
             return Ok(RunOutcome::Dead(why));
         }
         let Some(game) = self
@@ -371,14 +376,17 @@ impl Worker {
                 self.store
                     .finish_job(job.id, &self.id, (self.clock)())
                     .await?;
-                logbook::job!(
-                    info,
-                    "coach",
-                    "analysed {} {} plies={} resumed_from={resumed} took={}ms",
-                    game.kind,
-                    game.id,
-                    game.moves.len(),
-                    started.elapsed().as_millis()
+                job_log(
+                    "info",
+                    format!(
+                        "analysed {} {} plies={} resumed_from={resumed} took={}ms",
+                        game.kind,
+                        game.id,
+                        game.moves.len(),
+                        started.elapsed().as_millis()
+                    ),
+                    job.id,
+                    &self.id,
                 );
                 Ok(RunOutcome::Analysed {
                     kind: game.kind,
@@ -525,6 +533,19 @@ impl Worker {
         }
         logbook::job!(info, "coach", "worker {} stopped", self.id);
     }
+}
+
+/// One line of the jobs log about one job, with the job in `job_id`.
+fn job_log(level: &str, message: String, job_id: u64, worker: &str) {
+    // The record always has a message and a known level, so this cannot fail.
+    let _ = logbook::log_value(serde_json::json!({
+        "log_type": "job",
+        "level": level,
+        "component": "coach",
+        "job_id": job_id,
+        "worker": worker,
+        "log_message": message,
+    }));
 }
 
 /// Saves what has been got through, so a worker that dies does not start the game again from the beginning.

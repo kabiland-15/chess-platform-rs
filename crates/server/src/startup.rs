@@ -10,7 +10,7 @@ use engine::ChessEngine;
 use crate::coach_engine::EngineEvals;
 use crate::config::Config;
 use crate::routes::AppState;
-use crate::store::{DatabaseSettings, MemoryStore, MySqlStore, Store, StoreStatus};
+use crate::store::{DatabaseSettings, MySqlStore, Store, StoreStatus};
 
 /// The one store, seen through each of the things it does.
 pub struct Stores {
@@ -19,21 +19,21 @@ pub struct Stores {
     pub status: Arc<StoreStatus>,
 }
 
-/// Opens the store the configuration asks for. With a database URL: connects, and creates or updates the tables (unless
-/// told not to). Without one: memory only.
+/// Connects to the database and creates or updates the tables (unless told not to).
 pub async fn open_store(config: &Config) -> Result<Stores, String> {
     let Some(url) = config.database.url.clone() else {
-        let memory = Arc::new(MemoryStore::new());
-        return Ok(Stores {
-            store: memory.clone(),
-            coach: memory,
-            status: Arc::new(StoreStatus::new("MEMORY")),
-        });
+        return Err(
+            "CHESS_DATABASE_URL is not set. The server keeps everything in MySQL, for example \
+             mysql://chess_app:password@127.0.0.1:3306/chess"
+                .into(),
+        );
     };
     let store = MySqlStore::connect(&DatabaseSettings {
         url,
         max_connections: config.database.max_connections,
         acquire_timeout: Duration::from_secs(config.database.acquire_timeout_seconds),
+        id_block_size: config.database.id_block_size,
+        id_auto_extend: config.database.id_auto_extend,
     })
     .await
     .map_err(|e| {
@@ -104,6 +104,8 @@ pub async fn migrate_only(config: &Config) -> Result<(), String> {
         url,
         max_connections: 1,
         acquire_timeout: Duration::from_secs(config.database.acquire_timeout_seconds),
+        id_block_size: config.database.id_block_size,
+        id_auto_extend: config.database.id_auto_extend,
     })
     .await
     .map_err(|e| {
@@ -115,28 +117,73 @@ pub async fn migrate_only(config: &Config) -> Result<(), String> {
     store.migrate().await.map_err(|e| e.to_string())
 }
 
+/// `chess-server ids show <subject>` and `chess-server ids extend <subject> [count]`: see or grow an account's id range.
+/// `subject` is the sign-in service's id for the person, or `@system`.
+pub async fn ids_command(config: &Config, args: &[String]) -> Result<String, String> {
+    const USAGE: &str =
+        "usage: chess-server ids show <subject> | chess-server ids extend <subject> [count]";
+    let Some(url) = config.database.url.clone() else {
+        return Err("CHESS_DATABASE_URL is not set.".into());
+    };
+    let (action, subject, count) = match args {
+        [action, subject] => (action.as_str(), subject, None),
+        [action, subject, count] => (action.as_str(), subject, Some(count)),
+        _ => return Err(USAGE.into()),
+    };
+    let store = MySqlStore::connect(&DatabaseSettings {
+        url,
+        max_connections: 2,
+        acquire_timeout: Duration::from_secs(config.database.acquire_timeout_seconds),
+        id_block_size: config.database.id_block_size,
+        id_auto_extend: config.database.id_auto_extend,
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let range = match (action, count) {
+        ("show", None) => store.id_range(subject).await,
+        ("extend", count) => {
+            let count = match count {
+                Some(c) => c
+                    .parse()
+                    .map_err(|_| format!("'{c}' is not a count.\n{USAGE}"))?,
+                None => config.database.id_block_size,
+            };
+            store.extend_range(subject, count).await.map(Some)
+        }
+        _ => return Err(USAGE.into()),
+    }
+    .map_err(|e| e.to_string())?;
+    let Some(r) = range else {
+        return Err(format!("There is no account {subject}."));
+    };
+    Ok(format!(
+        "{}: user id {}, range {} to {}, last used {}, {} left",
+        r.subject,
+        r.user_id,
+        r.range_start,
+        r.range_end,
+        r.last_used,
+        r.left()
+    ))
+}
+
 /// Starts the jobs that run for as long as the server does:
 ///
-/// * once a minute, forget games nobody has used for a while, and matches that ended a while ago. They stay in the
-///   database and are read back when someone asks.
-pub fn spawn_housekeeping(state: &AppState, config: &Config) {
-    let games = state.games_repository.clone();
+/// * once a minute, forget matches that ended a while ago. They stay in the database and are read back when asked for.
+pub fn spawn_housekeeping(state: &AppState) {
     let matches = state.matches.clone();
-    let idle = (config.game_cache_idle_minutes.max(1) * 60) as i64;
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
         loop {
             tick.tick().await;
-            let dropped_games = games.sweep(idle);
             let dropped_matches = matches.sweep(Duration::from_secs(600));
-            if dropped_games + dropped_matches > 0 {
+            if dropped_matches > 0 {
                 logbook::job!(
                     info,
                     "housekeeping",
-                    "dropped {dropped_games} idle games and {dropped_matches} ended matches from memory ({} games, {} matches still held)",
-                    games.cached(),
+                    "dropped {dropped_matches} ended matches from memory ({} still held)",
                     matches.held()
                 );
             }

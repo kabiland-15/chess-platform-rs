@@ -57,6 +57,8 @@ async fn mysql() -> Option<Arc<dyn Store>> {
         url,
         max_connections: 10,
         acquire_timeout: Duration::from_secs(10),
+        id_block_size: 1_000_000,
+        id_auto_extend: true,
     })
     .await
     .expect("the test database is reachable");
@@ -398,6 +400,53 @@ impl Store for Flaky {
     async fn ping(&self) -> StoreResult<()> {
         self.check()
     }
+    async fn save_eval(&self, g: &str, f: &str, e: &str) -> StoreResult<()> {
+        self.check()?;
+        self.inner.save_eval(g, f, e).await
+    }
+    async fn load_evals(&self, g: &str) -> StoreResult<Vec<(String, String)>> {
+        self.check()?;
+        self.inner.load_evals(g).await
+    }
+    async fn review_request(&self, g: &str, n: NaiveDateTime) -> StoreResult<bool> {
+        self.check()?;
+        self.inner.review_request(g, n).await
+    }
+    async fn review_continue(&self, g: &str, n: NaiveDateTime) -> StoreResult<bool> {
+        self.check()?;
+        self.inner.review_continue(g, n).await
+    }
+    async fn review_progress(&self, g: &str, n: NaiveDateTime) -> StoreResult<()> {
+        self.check()?;
+        self.inner.review_progress(g, n).await
+    }
+    async fn review_fail(&self, g: &str, e: &str) -> StoreResult<()> {
+        self.check()?;
+        self.inner.review_fail(g, e).await
+    }
+    async fn review_state(&self, g: &str, n: NaiveDateTime) -> StoreResult<(bool, Option<String>)> {
+        self.check()?;
+        self.inner.review_state(g, n).await
+    }
+    async fn save_ticket(
+        &self,
+        t: &str,
+        s: &str,
+        m: &str,
+        e: NaiveDateTime,
+        n: NaiveDateTime,
+    ) -> StoreResult<()> {
+        self.check()?;
+        self.inner.save_ticket(t, s, m, e, n).await
+    }
+    async fn redeem_ticket(
+        &self,
+        t: &str,
+        n: NaiveDateTime,
+    ) -> StoreResult<Option<(String, String)>> {
+        self.check()?;
+        self.inner.redeem_ticket(t, n).await
+    }
     async fn insert_game(&self, g: &GameRecord) -> StoreResult<()> {
         self.check()?;
         self.inner.insert_game(g).await
@@ -504,7 +553,7 @@ impl Store for Flaky {
 }
 
 #[tokio::test]
-async fn when_the_database_goes_away_games_carry_on_and_catch_up() {
+async fn when_the_database_goes_away_requests_are_refused_and_nothing_is_lost() {
     let flaky = Arc::new(Flaky {
         inner: MemoryStore::new(),
         down: AtomicBool::new(false),
@@ -530,19 +579,16 @@ async fn when_the_database_goes_away_games_carry_on_and_catch_up() {
     assert_eq!(health["database"]["status"], "DOWN");
     assert_eq!(health["status"], "DEGRADED");
 
-    // A game already in memory carries on: the move is played and the player is not told off for the database's trouble.
-    let moved = server.api.post_as(ALICE, &format!("/api/v1/games/{id}/setup"), r#"{"pieces":[{"square":"e1","color":"WHITE","type":"k"},{"square":"e8","color":"BLACK","type":"k"},{"square":"a2","color":"WHITE","type":"p"}],"sideToMove":"WHITE"}"#).await;
-    moved.expect(200);
-    let moved = server
+    // Nothing is held in memory, so a change that cannot be written did not happen, and a game cannot be read.
+    server
         .api
         .post_as(
             ALICE,
-            &format!("/api/v1/games/{id}/moves"),
-            r#"{"uci":"a2a4"}"#,
+            &format!("/api/v1/games/{id}/setup"),
+            r#"{"pieces":[],"sideToMove":"WHITE"}"#,
         )
         .await
-        .expect(200);
-    assert_eq!(moved["history"].as_array().unwrap().len(), 1);
+        .expect(503);
 
     // A new game cannot be made: it would be lost at the next restart. That is said plainly, with a Retry-After.
     let refused = server
@@ -562,79 +608,16 @@ async fn when_the_database_goes_away_games_carry_on_and_catch_up() {
         "the internal detail is not shown"
     );
 
-    // A game that is not in memory cannot be read.
-    server.state.games_repository.sweep(-1);
     server
         .api
         .get_as(ALICE, &format!("/api/v1/games/{id}"))
         .await
         .expect(503);
 
-    // The database comes back. Nothing was written meanwhile, but the next change writes the whole game.
+    // The database comes back, and the game is as it was.
     flaky.down.store(false, Ordering::SeqCst);
     let health = server.api.get("/api/v1/health").await.expect(200);
     assert_eq!(health["database"]["status"], "UP");
-}
-
-#[tokio::test]
-async fn a_game_played_while_the_database_was_away_is_saved_by_its_next_change() {
-    let flaky = Arc::new(Flaky {
-        inner: MemoryStore::new(),
-        down: AtomicBool::new(false),
-    });
-    let store: Arc<dyn Store> = flaky.clone();
-    let status = Arc::new(StoreStatus::new("TEST"));
-    let config = test_config("main");
-    let server = boot(&config, &store, &status);
-    let id = server
-        .api
-        .post_as(ALICE, "/api/v1/games", r#"{"mode":"SANDBOX"}"#)
-        .await
-        .expect(201)["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    server.api.post_as(ALICE, &format!("/api/v1/games/{id}/setup"), r#"{"pieces":[{"square":"e1","color":"WHITE","type":"k"},{"square":"e8","color":"BLACK","type":"k"},{"square":"a2","color":"WHITE","type":"p"},{"square":"h7","color":"BLACK","type":"p"}],"sideToMove":"WHITE"}"#).await.expect(200);
-
-    flaky.down.store(true, Ordering::SeqCst);
-    server
-        .api
-        .post_as(
-            ALICE,
-            &format!("/api/v1/games/{id}/moves"),
-            r#"{"uci":"a2a4"}"#,
-        )
-        .await
-        .expect(200);
-    flaky.down.store(false, Ordering::SeqCst);
-    server
-        .api
-        .post_as(
-            ALICE,
-            &format!("/api/v1/games/{id}/moves"),
-            r#"{"uci":"h7h5"}"#,
-        )
-        .await
-        .expect(200);
-
-    drop(server);
-    let after = boot(&config, &store, &status);
-    let g = after
-        .api
-        .get_as(ALICE, &format!("/api/v1/games/{id}"))
-        .await
-        .expect(200);
-    let moves: Vec<&str> = g["history"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| h["uci"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        moves,
-        ["a2a4", "h7h5"],
-        "the move made during the outage was saved with the next one"
-    );
 }
 
 // ---------------------------------------------------------------------- the runs

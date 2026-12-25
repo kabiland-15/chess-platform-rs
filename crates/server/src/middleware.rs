@@ -147,7 +147,10 @@ pub fn access_log(slow_ms: u64) -> logbook::http::AccessLog {
             response
                 .extensions()
                 .get::<Principal>()
-                .map(|p| p.subject.clone())
+                .map(|p| logbook::http::User {
+                    id: p.subject.clone(),
+                    name: p.name.clone(),
+                })
         })
 }
 

@@ -19,6 +19,16 @@ struct Inner {
     runs: HashMap<String, Run>,
     settings: HashMap<String, SettingsRecord>,
     coaching: coaching::CoachData,
+    evals: HashMap<String, Vec<(String, String)>>,
+    reviews: HashMap<String, Review>,
+    tickets: HashMap<String, (String, String, NaiveDateTime)>,
+}
+
+#[derive(Default)]
+struct Review {
+    lease_until: Option<NaiveDateTime>,
+    again: bool,
+    error: Option<String>,
 }
 
 struct Run {
@@ -118,6 +128,98 @@ impl Inner {
 impl Store for MemoryStore {
     async fn ping(&self) -> StoreResult<()> {
         Ok(())
+    }
+
+    async fn save_eval(&self, game_id: &str, fen: &str, eval: &str) -> StoreResult<()> {
+        let mut inner = self.lock();
+        let evals = inner.evals.entry(game_id.into()).or_default();
+        match evals.iter_mut().find(|(f, _)| f == fen) {
+            Some(found) => found.1 = eval.into(),
+            None => evals.push((fen.into(), eval.into())),
+        }
+        let over = evals.len().saturating_sub(MAX_REVIEWED_POSITIONS);
+        evals.drain(..over);
+        Ok(())
+    }
+
+    async fn load_evals(&self, game_id: &str) -> StoreResult<Vec<(String, String)>> {
+        Ok(self.lock().evals.get(game_id).cloned().unwrap_or_default())
+    }
+
+    async fn review_request(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool> {
+        let mut inner = self.lock();
+        let review = inner.reviews.entry(game_id.into()).or_default();
+        if review.lease_until.is_some_and(|u| u > now) {
+            review.again = true;
+            return Ok(false);
+        }
+        review.lease_until = Some(now + Duration::seconds(REVIEW_LEASE_SECONDS));
+        review.again = false;
+        Ok(true)
+    }
+
+    async fn review_continue(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool> {
+        let mut inner = self.lock();
+        let review = inner.reviews.entry(game_id.into()).or_default();
+        let again = std::mem::take(&mut review.again);
+        review.lease_until = again.then(|| now + Duration::seconds(REVIEW_LEASE_SECONDS));
+        Ok(again)
+    }
+
+    async fn review_progress(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<()> {
+        let mut inner = self.lock();
+        let review = inner.reviews.entry(game_id.into()).or_default();
+        review.error = None;
+        review.lease_until = Some(now + Duration::seconds(REVIEW_LEASE_SECONDS));
+        Ok(())
+    }
+
+    async fn review_fail(&self, game_id: &str, error: &str) -> StoreResult<()> {
+        let mut inner = self.lock();
+        let review = inner.reviews.entry(game_id.into()).or_default();
+        review.lease_until = None;
+        review.again = false;
+        review.error = Some(error.chars().take(500).collect());
+        Ok(())
+    }
+
+    async fn review_state(
+        &self,
+        game_id: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<(bool, Option<String>)> {
+        Ok(self.lock().reviews.get(game_id).map_or((false, None), |r| {
+            (r.lease_until.is_some_and(|u| u > now), r.error.clone())
+        }))
+    }
+
+    async fn save_ticket(
+        &self,
+        ticket: &str,
+        subject: &str,
+        match_id: &str,
+        expires: NaiveDateTime,
+        now: NaiveDateTime,
+    ) -> StoreResult<()> {
+        let mut inner = self.lock();
+        inner.tickets.retain(|_, t| t.2 > now);
+        inner
+            .tickets
+            .insert(ticket.into(), (subject.into(), match_id.into(), expires));
+        Ok(())
+    }
+
+    async fn redeem_ticket(
+        &self,
+        ticket: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<Option<(String, String)>> {
+        Ok(self
+            .lock()
+            .tickets
+            .remove(ticket)
+            .filter(|t| t.2 > now)
+            .map(|t| (t.0, t.1)))
     }
 
     async fn insert_game(&self, game: &GameRecord) -> StoreResult<()> {

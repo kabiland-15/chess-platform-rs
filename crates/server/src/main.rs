@@ -32,6 +32,20 @@ async fn main() -> ExitCode {
             }
         };
     }
+    // `chess-server ids ...`: see or grow an account's id range.
+    if std::env::args().nth(1).as_deref() == Some("ids") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return match startup::ids_command(&config, &args).await {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(problem) => {
+                eprintln!("{problem}");
+                ExitCode::from(1)
+            }
+        };
+    }
     // `chess-server worker`: the coach's second process. It needs no sign-in and listens on no port.
     if std::env::args().nth(1).as_deref() == Some("worker") {
         return run_worker(config).await;
@@ -115,14 +129,7 @@ async fn main() -> ExitCode {
         coach,
         status: store_status,
     } = stores;
-    if store_status.kind() == "MEMORY" {
-        tracing::warn!(
-            "No database is configured (CHESS_DATABASE_URL). Games and matches are kept in memory and are LOST when the \
-             server stops, and there are no puzzles to keep. Fine for trying it out, not for friends."
-        );
-    } else {
-        tracing::info!("Database: MySQL at {}", config.database.describe());
-    }
+    tracing::info!("Database: MySQL at {}", config.database.describe());
 
     let engine = Arc::new(engines::build(&config));
     if let Err(e) = engine.start().await {
@@ -132,10 +139,8 @@ async fn main() -> ExitCode {
     }
 
     let mut state = AppState::with_store(&config, engine.clone(), auth, store, store_status);
-    // The coach's results are read from the database its worker writes to. In memory mode there is no such thing.
-    if config.database.url.is_some() {
-        state = state.with_coach(coach);
-    }
+    // The coach's results are read from the database its worker writes to.
+    state = state.with_coach(coach);
     match state.matches.recover().await {
         Ok(0) => {}
         Ok(n) => tracing::info!(
@@ -144,7 +149,7 @@ async fn main() -> ExitCode {
         ),
         Err(e) => tracing::error!("Could not bring back the live matches: {e}"),
     }
-    startup::spawn_housekeeping(&state, &config);
+    startup::spawn_housekeeping(&state);
     chess_server::puzzles::spawn(state.puzzles.clone());
     let matches = state.matches.clone();
     let app = router(state, &config);

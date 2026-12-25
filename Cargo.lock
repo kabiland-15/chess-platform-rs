@@ -1093,6 +1093,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "serde_json",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1853,6 +1854,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "server",
  "sqlx",
  "tempfile",
  "thiserror",

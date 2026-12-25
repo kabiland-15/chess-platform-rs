@@ -15,6 +15,10 @@ use sqlx::{MySqlPool, Row};
 use super::*;
 
 mod coaching;
+mod ids;
+mod live_state;
+
+pub use ids::{IdRange, SYSTEM};
 
 /// How to reach the database and how many connections to use.
 #[derive(Debug, Clone)]
@@ -26,10 +30,17 @@ pub struct DatabaseSettings {
     pub max_connections: u32,
     /// How long a request waits for a free connection before giving up.
     pub acquire_timeout: Duration,
+    /// How many id numbers a new account, or an extension, is given.
+    pub id_block_size: u64,
+    /// Give an account another block by itself when it uses one up. When off, its writes fail until someone runs
+    /// `chess-server ids extend`.
+    pub id_auto_extend: bool,
 }
 
 pub struct MySqlStore {
     pool: MySqlPool,
+    block_size: u64,
+    auto_extend: bool,
 }
 
 /// How long a statement may take before it is logged as slow.
@@ -65,7 +76,12 @@ impl MySqlStore {
             .connect_with(options)
             .await
             .map_err(db)?;
-        Ok(MySqlStore { pool })
+        Ok(MySqlStore {
+            pool,
+            // Two numbers go to the account itself.
+            block_size: settings.id_block_size.max(10),
+            auto_extend: settings.id_auto_extend,
+        })
     }
 
     /// The connection pool, for anything that needs to talk to the database directly.
@@ -114,6 +130,8 @@ fn game_row(row: &MySqlRow) -> Result<GameRecord, sqlx::Error> {
             row.try_get("result_outcome")?,
             row.try_get("result_reason")?,
         ),
+        analysis: row.try_get("analysis")?,
+        turn_started_at: row.try_get("turn_started_at")?,
         version: row.try_get("version")?,
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
@@ -209,11 +227,13 @@ impl Store for MySqlStore {
     // ------------------------------------------------------------------ games
 
     async fn insert_game(&self, g: &GameRecord) -> StoreResult<()> {
+        let pk = self.next_id(g.owner.as_deref()).await?;
         sqlx::query(
-            "INSERT INTO games (id, owner, mode, human_color, skill_level, start_fen, fen, moves, \
-             result_outcome, result_reason, version, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO games (pk, id, owner, mode, human_color, skill_level, start_fen, fen, moves, \
+             result_outcome, result_reason, version, created_at, updated_at, analysis, turn_started_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
+        .bind(pk)
         .bind(&g.id)
         .bind(&g.owner)
         .bind(&g.mode)
@@ -227,6 +247,8 @@ impl Store for MySqlStore {
         .bind(g.version)
         .bind(g.created_at)
         .bind(g.updated_at)
+        .bind(&g.analysis)
+        .bind(g.turn_started_at)
         .execute(&self.pool)
         .await
         .map(|_| ())
@@ -236,7 +258,8 @@ impl Store for MySqlStore {
     async fn update_game(&self, g: &GameRecord) -> StoreResult<u64> {
         let done = sqlx::query(
             "UPDATE games SET skill_level = ?, start_fen = ?, fen = ?, moves = ?, result_outcome = ?, \
-             result_reason = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?",
+             result_reason = ?, version = version + 1, updated_at = ?, analysis = ?, turn_started_at = ? \
+             WHERE id = ? AND version = ?",
         )
         .bind(g.skill_level)
         .bind(&g.start_fen)
@@ -245,6 +268,8 @@ impl Store for MySqlStore {
         .bind(g.result.as_ref().map(|r| &r.outcome))
         .bind(g.result.as_ref().map(|r| &r.reason))
         .bind(g.updated_at)
+        .bind(&g.analysis)
+        .bind(g.turn_started_at)
         .bind(&g.id)
         .bind(g.version)
         .execute(&self.pool)
@@ -267,6 +292,58 @@ impl Store for MySqlStore {
             .transpose()
     }
 
+    async fn save_eval(&self, game_id: &str, fen: &str, eval: &str) -> StoreResult<()> {
+        self.put_eval(game_id, fen, eval).await
+    }
+
+    async fn load_evals(&self, game_id: &str) -> StoreResult<Vec<(String, String)>> {
+        self.get_evals(game_id).await
+    }
+
+    async fn review_request(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool> {
+        self.start_review(game_id, now).await
+    }
+
+    async fn review_continue(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool> {
+        self.go_on_reviewing(game_id, now).await
+    }
+
+    async fn review_progress(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<()> {
+        self.keep_review(game_id, now).await
+    }
+
+    async fn review_fail(&self, game_id: &str, error: &str) -> StoreResult<()> {
+        self.end_review(game_id, error).await
+    }
+
+    async fn review_state(
+        &self,
+        game_id: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<(bool, Option<String>)> {
+        self.read_review(game_id, now).await
+    }
+
+    async fn save_ticket(
+        &self,
+        ticket: &str,
+        subject: &str,
+        match_id: &str,
+        expires: NaiveDateTime,
+        now: NaiveDateTime,
+    ) -> StoreResult<()> {
+        self.put_ticket(ticket, subject, match_id, expires, now)
+            .await
+    }
+
+    async fn redeem_ticket(
+        &self,
+        ticket: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<Option<(String, String)>> {
+        self.take_ticket(ticket, now).await
+    }
+
     // ------------------------------------------------------------------ matches
 
     async fn save_match(&self, m: &MatchRecord) -> StoreResult<()> {
@@ -283,14 +360,27 @@ impl Store for MySqlStore {
             ])
             .collect();
         let sql = format!(
-            "INSERT INTO matches (id, instance, status, initial_ms, increment_ms, white_subject, white_name, \
+            "INSERT INTO matches (pk, id, instance, status, initial_ms, increment_ms, white_subject, white_name, \
              black_subject, black_name, start_fen, moves, result_outcome, result_reason, white_ms, black_ms, \
              running, draw_offer, seq, created_at, updated_at, finished_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) AS new \
              ON DUPLICATE KEY UPDATE {}",
             updates.join(", ")
         );
+        let known = sqlx::query("SELECT pk FROM matches WHERE id = ?")
+            .bind(&m.id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        let pk: u64 = match known {
+            Some(row) => row.try_get("pk").map_err(db)?,
+            None => {
+                let creator = m.white.as_ref().or(m.black.as_ref());
+                self.next_id(creator.map(|s| s.subject.as_str())).await?
+            }
+        };
         sqlx::query(&sql)
+            .bind(pk)
             .bind(&m.id)
             .bind(&m.instance)
             .bind(&m.status)
@@ -391,10 +481,12 @@ impl Store for MySqlStore {
         now: NaiveDateTime,
     ) -> StoreResult<bool> {
         // A row for the person, if there is none yet. It says "last run long ago", so the update below can claim it.
+        let pk = self.next_id(Some(subject)).await?;
         sqlx::query(
-            "INSERT IGNORE INTO puzzle_runs (subject, last_run_date, previous_run_date, status, started_at) \
-             VALUES (?, ?, ?, 'DONE', ?)",
+            "INSERT IGNORE INTO puzzle_runs (pk, subject, last_run_date, previous_run_date, status, started_at) \
+             VALUES (?, ?, ?, ?, 'DONE', ?)",
         )
+        .bind(pk)
         .bind(subject)
         .bind(epoch())
         .bind(epoch())
@@ -545,9 +637,11 @@ impl Store for MySqlStore {
         found: u32,
         now: NaiveDateTime,
     ) -> StoreResult<()> {
+        let pk = self.next_id(Some(subject)).await?;
         sqlx::query(
-            "INSERT IGNORE INTO puzzle_scans (subject, source_kind, source_id, scanned_at, found) VALUES (?, ?, ?, ?, ?)",
+            "INSERT IGNORE INTO puzzle_scans (pk, subject, source_kind, source_id, scanned_at, found) VALUES (?, ?, ?, ?, ?, ?)",
         )
+        .bind(pk)
         .bind(subject)
         .bind(kind)
         .bind(source_id)
@@ -560,15 +654,21 @@ impl Store for MySqlStore {
     }
 
     async fn insert_puzzles(&self, puzzles: &[PuzzleRecord]) -> StoreResult<u32> {
+        // Numbers first, so no transaction waits for a second connection.
+        let mut keys = Vec::with_capacity(puzzles.len());
+        for p in puzzles {
+            keys.push(self.next_id(Some(&p.subject)).await?);
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut stored = 0;
-        for p in puzzles {
+        for (p, pk) in puzzles.iter().zip(keys) {
             let done = sqlx::query(
-                "INSERT IGNORE INTO puzzles (id, subject, source_kind, source_id, ply, game_date, fen, side, played_uci, \
+                "INSERT IGNORE INTO puzzles (pk, id, subject, source_kind, source_id, ply, game_date, fen, side, played_uci, \
                  played_san, kind, loss_cp, solution_uci, solution_san, accepted, line_san, depth, status, attempts, \
                  created_for, created_at, solved_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(pk)
             .bind(&p.id)
             .bind(&p.subject)
             .bind(&p.source_kind)
@@ -728,12 +828,16 @@ impl Store for MySqlStore {
 
     async fn save_settings(&self, record: &SettingsRecord) -> StoreResult<()> {
         // All the rows or none, so a reader never sees a board from one save and pieces from another.
+        let keys = self
+            .ids(Some(&record.subject), record.words.len() as u64)
+            .await?;
         let mut tx = self.pool.begin().await.map_err(db)?;
-        for (entity, bits) in &record.words {
+        for ((entity, bits), pk) in record.words.iter().zip(keys) {
             sqlx::query(
-                "INSERT INTO user_settings (subject, entity, bits, updated_at) VALUES (?, ?, ?, ?) \
+                "INSERT INTO user_settings (pk, subject, entity, bits, updated_at) VALUES (?, ?, ?, ?, ?) \
                  ON DUPLICATE KEY UPDATE bits = VALUES(bits), updated_at = VALUES(updated_at)",
             )
+            .bind(pk)
             .bind(&record.subject)
             .bind(entity)
             .bind(*bits)

@@ -1032,6 +1032,8 @@ async fn the_daily_job_works_on_mysql_too() {
         url,
         max_connections: 5,
         acquire_timeout: std::time::Duration::from_secs(10),
+        id_block_size: 1_000_000,
+        id_auto_extend: true,
     })
     .await
     .unwrap();
