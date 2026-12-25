@@ -1,0 +1,46 @@
+[package]
+name = "server"
+description = "The HTTP API of the chess platform: the same /api/v1 contract as the Java version."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "chess_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chess-server"
+path = "src/main.rs"
+
+[dependencies]
+chess-core.workspace = true
+engine.workspace = true
+coach.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+logbook = { workspace = true, features = ["axum"] }
+iam-client.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+axum = { version = "0.8", features = ["macros", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tower = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+log = "0.4"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "mysql", "migrate", "chrono", "json", "macros"] }
+
+[dev-dependencies]
+# The tests use iam-client's fake IAM service (an in-process server that signs real ES256 tokens).
+iam-client = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = "0.30"
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

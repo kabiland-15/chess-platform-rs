@@ -1,0 +1,40 @@
+# /etc/systemd/system/chess-coach.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now chess-coach
+# The coach's worker: the same program as the web server, started a second time with `worker`. It listens on no port.
+# It reads the same environment file, so it uses the same database. Written for a Linux machine with systemd; it has not
+# been run on the machine this project was built on (a Mac).
+[Unit]
+Description=Chess platform coach worker
+After=network-online.target mysql.service chess.service
+Wants=network-online.target
+
+[Service]
+User=chess
+Group=chess
+EnvironmentFile=/etc/chess/chess.env
+# Never needs a database change: the web server (or `chess-server migrate`) has already made the tables.
+Environment=CHESS_DB_MIGRATE=false
+ExecStart=/opt/chess/chess-server worker
+Restart=on-failure
+RestartSec=10
+# A stop waits for the game in hand. If that takes longer than this, the lease runs out and another worker resumes it from
+# the last progress it saved.
+TimeoutStopSec=30
+# Analysis is background work: give way to the web server when the machine is busy.
+Nice=10
+CPUSchedulingPolicy=batch
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/log/chess
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[package]
+name = "coach"
+description = "Chess coaching: what a finished game says about the people who played it. Pure logic and ports; no engine and no database of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chess-core.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+logbook.workspace = true
+tracing.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

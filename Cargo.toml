@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/chess-core", "crates/engine", "crates/coach", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+shakmaty = "0.30"
+thiserror = "2"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "net", "signal"] }
+tracing = "0.1"
+tempfile = "3"
+chess-core = { path = "crates/chess-core" }
+engine = { path = "crates/engine" }
+coach = { path = "crates/coach" }
+# The logging framework lives in its own repository, next to this one.
+logbook = { path = "../logbook" }
+# What an application needs to accept the IAM service's tokens (also its own repository, next to this one).
+iam-client = { path = "../iam-rs/crates/iam-client" }

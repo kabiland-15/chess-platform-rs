@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess API reference</title>
+  <link rel="icon" href="data:,">
+  <style>
+    /* The same rooms as the board (Settings → Room), so the reference looks like part of the same house. */
+    :root {
+      --page: radial-gradient(ellipse at 50% -10%, #1f4a31 0%, #14301f 55%, #0d2016 100%);
+      --head-bg: #0e2217; --head-text: #f1e7cc; --head-line: #b8893a;
+      --surface: #f7f1e1; --surface-2: #efe6cf; --field: #fbf7ea;
+      --text: #2b2218; --muted: #766a55; --line: #d8cba9;
+      --accent: #1f5a3a; --accent-text: #fdf8ea; --brass: #b8893a;
+      --ok: #2e7d32; --warn: #a86400; --bad: #a3271c; --info: #2a5f8f;
+      --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    :root[data-room="library"] { --page: radial-gradient(ellipse at 50% -10%, #4a2f1d 0%, #2a1c12 60%, #190f09 100%); --head-bg: #1a0f09; --accent: #7a2f20; --info: #2a5f8f; }
+    :root[data-room="parchment"] { --page: #efe6d0; --head-bg: #e2d5b3; --head-text: #2b2218; --head-line: #b8893a; --surface: #fffaf0; --surface-2: #f6edd6; --field: #fffdf6; --accent: #2f5d3f; }
+    :root[data-room="night"] { --page: #16181d; --head-bg: #0f1115; --head-text: #e8e6df; --head-line: #3a4150; --surface: #20232a; --surface-2: #272b33; --field: #1a1d23; --text: #e8e6df; --muted: #a2a095; --line: #353a45; --accent: #6fb592; --accent-text: #0d1f16; --method-text: #0d1f16; --brass: #d3a85a; --ok: #6fcf75; --warn: #f0b04a; --bad: #ff8a80; --info: #7db7e8; }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+    body { margin: 0; min-height: 100vh; background: var(--page); background-attachment: fixed; color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    a { color: inherit; }
+
+    header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; padding: 12px 20px; background: var(--head-bg); color: var(--head-text); border-bottom: 2px solid var(--head-line); }
+    header .mark { font-size: 26px; line-height: 1; color: var(--brass); }
+    header h1 { margin: 0; font: 600 20px/1.2 var(--serif); letter-spacing: 0.02em; }
+    header .ver { opacity: 0.7; font-size: 13px; }
+    header .grow { flex: 1; }
+    header a.back { text-decoration: none; padding: 6px 12px; border: 1px solid var(--head-line); border-radius: 999px; font-size: 14px; }
+    header a.back:hover { background: rgba(255, 255, 255, 0.08); }
+
+    .wrap { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 22px; max-width: 1180px; margin: 22px auto 60px; padding: 0 16px; align-items: start; }
+    @media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr); } nav.side { position: static; max-height: none; } }
+
+    nav.side { position: sticky; top: 76px; max-height: calc(100vh - 92px); overflow: auto; padding: 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
+    nav.side input { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--field); color: var(--text); margin-bottom: 10px; }
+    nav.side h2 { margin: 14px 0 4px; font: 600 12px/1.2 var(--serif); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+    nav.side a { display: flex; gap: 8px; align-items: baseline; padding: 4px 6px; border-radius: 6px; text-decoration: none; font-size: 13.5px; }
+    nav.side a:hover { background: var(--surface-2); }
+    nav.side a .m { flex: none; min-width: 38px; font: 700 10.5px/1 var(--mono); }
+    nav.side a .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    main { min-width: 0; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px; margin-bottom: 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
+    .card h2 { margin: 0 0 6px; font: 600 24px/1.2 var(--serif); }
+    .card p { margin: 6px 0; }
+    .lead p { max-width: 70ch; }
+    .note { margin-top: 10px; padding: 8px 12px; border-left: 3px solid var(--brass); background: var(--surface-2); border-radius: 0 6px 6px 0; font-size: 14px; }
+    .note code { font: 13px var(--mono); }
+
+    .group { margin: 28px 0 10px; color: var(--head-text); }
+    .group h2 { margin: 0; font: 600 26px/1.2 var(--serif); }
+    .group p { margin: 4px 0 0; max-width: 78ch; opacity: 0.85; }
+    :root[data-room="parchment"] .group { color: var(--text); }
+
+    .ep { padding: 0; overflow: hidden; }
+    .ep > summary { list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 13px 18px; cursor: pointer; }
+    .ep > summary::-webkit-details-marker { display: none; }
+    .ep > summary { position: relative; padding-right: 46px; }
+    .ep > summary::after { content: "▾"; position: absolute; right: 18px; top: 13px; color: var(--muted); transition: transform 0.15s; }
+    .ep[open] > summary::after { transform: rotate(180deg); }
+    .ep > summary:hover { background: var(--surface-2); }
+    .method { flex: none; min-width: 52px; text-align: center; padding: 3px 8px; border-radius: 6px; font: 700 12px/1.3 var(--mono); color: var(--method-text, #fff); }
+    .method.GET { background: var(--ok); } .method.POST { background: var(--info); } .method.DELETE { background: var(--bad); } .method.PUT { background: var(--warn); }
+    .path { font: 600 14.5px var(--mono); word-break: break-all; }
+    .path .var { color: var(--brass); }
+    .sum { flex-basis: 100%; color: var(--muted); font-size: 14px; }
+    .chip { padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .chip.signed-in { border-color: var(--brass); color: var(--brass); }
+    .chip.open { border-color: var(--ok); color: var(--ok); }
+    .body { padding: 4px 22px 20px; border-top: 1px solid var(--line); }
+    .body h3 { margin: 18px 0 6px; font: 600 12px/1.2 var(--serif); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+    .text p { margin: 8px 0; max-width: 78ch; }
+    .text code, td code { font: 13px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--surface-2); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12.5px; }
+    th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+    tr:last-child td { border-bottom: 0; }
+    td.n { font: 600 13px var(--mono); white-space: nowrap; }
+    td.w { color: var(--muted); white-space: nowrap; font-size: 13px; }
+    .status { display: inline-block; min-width: 40px; text-align: center; padding: 1px 7px; border-radius: 6px; font: 700 12.5px/1.5 var(--mono); border: 1px solid currentColor; }
+    .s2 { color: var(--ok); } .s3 { color: var(--info); } .s4 { color: var(--warn); } .s5 { color: var(--bad); }
+
+    .try { position: relative; margin-top: 6px; }
+    pre { margin: 0; padding: 12px 14px; border-radius: 8px; overflow: auto; background: #1a1d23; color: #e9e6dc; font: 13px/1.5 var(--mono); }
+    pre .c { color: #8f9aa8; }
+    .copy { position: absolute; top: 8px; right: 8px; font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 6px; border: 1px solid #4a5160; background: #262a33; color: #e9e6dc; cursor: pointer; }
+    .copy:hover { border-color: var(--brass); }
+    .empty { padding: 30px; text-align: center; color: var(--head-text); }
+    mark { background: rgba(184, 137, 58, 0.35); color: inherit; border-radius: 3px; }
+    footer { text-align: center; padding: 10px 16px 40px; color: var(--head-text); opacity: 0.6; font-size: 13px; }
+    :root[data-room="parchment"] footer { color: var(--text); }
+  </style>
+</head>
+<body>
+<header>
+  <span class="mark" aria-hidden="true">♞</span>
+  <h1>Chess API reference</h1>
+  <span class="ver" id="ver"></span>
+  <span class="grow"></span>
+  <a class="back" href="/">← Back to the board</a>
+</header>
+
+<div class="wrap">
+  <nav class="side" aria-label="Endpoints">
+    <input id="find" type="search" placeholder="Find an endpoint…" aria-label="Find an endpoint" autocomplete="off">
+    <div id="toc"></div>
+  </nav>
+  <main id="main">
+    <div class="empty">Loading the reference…</div>
+  </main>
+</div>
+<footer>Everything here is served by this same server. Nothing on this page is sent anywhere else.</footer>
+
+<script>
+(function () {
+  'use strict';
+  try {
+    var room = localStorage.getItem('chess.room');
+    if (['club', 'library', 'parchment', 'night'].indexOf(room) >= 0) document.documentElement.dataset.room = room;
+  } catch (e) { /* storage may be blocked */ }
+
+  var main = document.getElementById('main');
+  var toc = document.getElementById('toc');
+  var find = document.getElementById('find');
+  var data = null;
+
+  function h(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  /** `text with `code` in it` → text and <code>. Blank lines start a new paragraph. Nothing else is interpreted. */
+  function prose(text) {
+    var box = h('div', 'text');
+    String(text || '').split(/\n\s*\n/).forEach(function (para) {
+      if (!para.trim()) return;
+      var p = h('p');
+      para.split(/(`[^`]+`)/).forEach(function (part) {
+        if (part.length > 2 && part[0] === '`' && part[part.length - 1] === '`') p.appendChild(h('code', null, part.slice(1, -1)));
+        else if (part) p.appendChild(document.createTextNode(part));
+      });
+      box.appendChild(p);
+    });
+    return box;
+  }
+
+  function pathEl(path) {
+    var s = h('span', 'path');
+    path.split(/(\{[^}]+\})/).forEach(function (part) {
+      if (!part) return;
+      s.appendChild(part[0] === '{' ? h('span', 'var', part) : document.createTextNode(part));
+    });
+    return s;
+  }
+
+  var ACCESS = {
+    'open': ['Open to everyone', 'open'],
+    'signed-in': ['Signed in', 'signed-in'],
+    'optional': ['Token optional', '']
+  };
+
+  function slug(e) { return (e.method + '-' + e.path).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
+
+  /** A call you could paste into a terminal. It shows how to reach the endpoint, not what to put in the body. */
+  function curlFor(e) {
+    var lines = ['curl' + (e.method === 'GET' ? '' : ' -X ' + e.method) + ' "$BASE' + e.path.replace(/\{([^}]+)\}/g, '<$1>') + '"'];
+    if (e.access !== 'open') lines.push('  -H "Authorization: Bearer $TOKEN"');
+    if (e.sendsBody) lines.push('  -H "Content-Type: application/json"', "  -d '{ … }'");
+    return lines.join(' \\\n');
+  }
+
+  function endpointCard(e) {
+    var d = h('details', 'card ep');
+    d.id = slug(e);
+    var sum = h('summary');
+    sum.append(h('span', 'method ' + e.method, e.method), pathEl(e.path));
+    var a = ACCESS[e.access] || ACCESS.open;
+    sum.append(h('span', 'chip ' + a[1], a[0]));
+    if (e.summary) sum.append(h('span', 'sum', e.summary));
+    d.appendChild(sum);
+
+    var body = h('div', 'body');
+    if (e.text) body.appendChild(prose(e.text));
+
+    if (e.params.length) {
+      body.appendChild(h('h3', null, 'Parameters'));
+      var t = h('table');
+      var head = h('tr');
+      ['Name', 'Where', 'What it is'].forEach(function (x) { head.appendChild(h('th', null, x)); });
+      t.appendChild(head);
+      e.params.forEach(function (p) {
+        var tr = h('tr');
+        tr.appendChild(h('td', 'n', p.name));
+        tr.appendChild(h('td', 'w', p.in + (p.type ? ', ' + p.type : '') + (p.required ? ', required' : ', optional')));
+        var td = h('td');
+        td.appendChild(document.createTextNode(p.text));
+        tr.appendChild(td);
+        t.appendChild(tr);
+      });
+      body.appendChild(t);
+    }
+
+    if (e.answers.length) {
+      body.appendChild(h('h3', null, 'Answers'));
+      var rt = h('table');
+      e.answers.forEach(function (r) {
+        var tr = h('tr');
+        var td = h('td');
+        td.style.width = '64px';
+        td.appendChild(h('span', 'status s' + r.status.charAt(0), r.status));
+        tr.append(td, h('td', null, r.text));
+        rt.appendChild(tr);
+      });
+      body.appendChild(rt);
+    }
+
+    body.appendChild(h('h3', null, 'Call it'));
+    var wrap = h('div', 'try');
+    var pre = h('pre', null, curlFor(e));
+    var copy = h('button', 'copy', 'Copy');
+    copy.type = 'button';
+    copy.addEventListener('click', function () {
+      var done = function () { copy.textContent = 'Copied'; setTimeout(function () { copy.textContent = 'Copy'; }, 1400); };
+      if (navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(done, function () {});
+    });
+    wrap.append(pre, copy);
+    body.appendChild(wrap);
+    d.appendChild(body);
+    return d;
+  }
+
+  function draw() {
+    var q = find.value.trim().toLowerCase();
+    main.replaceChildren();
+    toc.replaceChildren();
+
+    var lead = h('section', 'card lead');
+    lead.appendChild(h('h2', null, data.title));
+    lead.appendChild(prose(data.intro));
+    var n1 = h('div', 'note');
+    n1.append(h('strong', null, 'Base address  '), h('code', null, data.base));
+    lead.appendChild(n1);
+    lead.appendChild(h('div', 'note', data.signIn));
+    lead.appendChild(h('div', 'note', data.errors));
+    main.appendChild(lead);
+
+    var shown = 0;
+    data.groups.forEach(function (g) {
+      var list = g.endpoints.filter(function (e) {
+        return !q || (e.method + ' ' + e.path + ' ' + e.summary + ' ' + e.text).toLowerCase().indexOf(q) >= 0;
+      });
+      if (!list.length) return;
+      shown += list.length;
+      var head = h('section', 'group');
+      head.appendChild(h('h2', null, g.name));
+      if (g.text) head.appendChild(h('p', null, g.text));
+      main.appendChild(head);
+      toc.appendChild(h('h2', null, g.name));
+      list.forEach(function (e) {
+        var card = endpointCard(e);
+        if (q) card.open = true;
+        main.appendChild(card);
+        var link = h('a');
+        link.href = '#' + slug(e);
+        link.append(h('span', 'm ' + e.method, e.method), h('span', 'p', e.path.replace('/api/v1', '')));
+        link.firstChild.style.color = e.method === 'GET' ? 'var(--ok)' : 'var(--info)';
+        link.addEventListener('click', function () { card.open = true; });
+        toc.appendChild(link);
+      });
+    });
+    if (!shown) main.appendChild(h('div', 'empty', 'Nothing matches “' + find.value + '”.'));
+    openFromAddress();
+  }
+
+  function openFromAddress() {
+    var id = location.hash.slice(1);
+    var e = id && document.getElementById(id);
+    if (e && e.tagName === 'DETAILS') { e.open = true; e.scrollIntoView(); }
+  }
+
+  find.addEventListener('input', draw);
+  window.addEventListener('hashchange', openFromAddress);
+
+  fetch('/api-docs/endpoints.json', { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (j) { data = j; document.getElementById('ver').textContent = 'v' + j.version; draw(); })
+    .catch(function () { main.replaceChildren(h('div', 'empty', 'The reference could not be loaded. Reload the page, or check that the server is running.')); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,62 @@
+# Bare kings and single minor pieces
+4k3/8/8/8/8/8/8/4K3 w - - 0 1
+4k3/8/8/8/8/8/8/4K3 b - - 0 1
+4k3/8/8/8/8/8/8/2B1K3 w - - 0 1
+4k3/8/8/8/8/8/8/1N2K3 w - - 0 1
+2b1k3/8/8/8/8/8/8/4K3 b - - 0 1
+1n2k3/8/8/8/8/8/8/4K3 b - - 0 1
+# Two knights against a bare king
+4k3/8/8/8/8/8/8/1NN1K3 w - - 0 1
+1nn1k3/8/8/8/8/8/8/4K3 b - - 0 1
+# Two bishops: same colour (c1 and e3 are both dark) and opposite colours (c1 dark, d1 light)
+4k3/8/8/8/8/4B3/8/2B1K3 w - - 0 1
+4k3/8/8/8/8/8/8/2BBK3 w - - 0 1
+# Bishop against bishop: same colour squares and opposite colour squares
+4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1
+2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1
+4kb2/8/8/8/8/8/8/2B1K3 b - - 0 1
+# Knight against knight, bishop against knight
+1n2k3/8/8/8/8/8/8/1N2K3 w - - 0 1
+4k1n1/8/8/8/8/8/8/2B1K3 w - - 0 1
+1nn1k3/8/8/8/8/8/8/1N2K3 w - - 0 1
+# Same-coloured bishops on each side, several
+2b1kb2/8/8/8/8/8/8/2B1KB2 w - - 0 1
+# Anything with a pawn, rook or queen is sufficient
+4k3/8/8/8/8/8/4P3/4K3 w - - 0 1
+4k3/8/8/8/8/8/8/R3K3 w - - 0 1
+4k3/8/8/8/8/8/8/3QK3 w - - 0 1
+4k3/4p3/8/8/8/8/8/4K3 b - - 0 1
+# Knight plus pawn, bishop plus pawn
+4k3/8/8/8/8/8/P7/1N2K3 w - - 0 1
+4k3/8/8/8/8/8/P7/2B1K3 w - - 0 1
+# Stalemates and the seventy-five-move rule (149, 150, 151 half moves)
+7k/5Q2/6K1/8/8/8/8/8 b - - 0 1
+k7/2Q5/1K6/8/8/8/8/8 b - - 0 1
+4k3/8/8/8/8/8/8/R3K3 w - - 149 90
+4k3/8/8/8/8/8/8/R3K3 w - - 150 90
+4k3/8/8/8/8/8/8/R3K3 w - - 151 90
+4k3/8/8/8/8/8/8/1NN1K3 w - - 150 90
+# Checkmate with the clock at 150: checkmate wins
+7k/5Q2/6K1/8/8/8/8/8 b - - 150 90
+6k1/5ppp/8/8/8/8/8/R3K3 w - - 0 1
+R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1
+# En passant, castling and promotion corner cases
+4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1
+4k3/8/8/KPp4r/8/8/8/8 w - c6 0 1
+r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1
+r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1
+4k3/P7/8/8/8/8/8/4K3 w - - 0 1
+r3k2r/1P6/8/8/8/8/6p1/R3K2R w KQkq - 0 1
+r3k2r/1P6/8/8/8/8/6p1/R3K2R b KQkq - 0 1
+4k3/8/8/8/8/8/5r2/R3K2R w KQ - 0 1
+4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1
+rnbq1bnr/pppkpppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQ - 0 3
+# Many pieces of one kind (more than a real game allows)
+4k3/8/8/8/8/QQQQQQQQ/QQQQQQQQ/4K3 w - - 0 1
+4k3/pppppppp/pppppppp/8/8/8/8/4K3 b - - 0 1
+# Legal by our rules, but far more material than a real game can reach
+7k/8/8/8/8/8/PPPPPPPP/QQQQKQQQ b - - 0 1
+7k/8/8/8/8/8/PPPPPPPP/QQQQKQQQ w - - 0 1
+4k3/pppppppp/8/8/8/8/PPPPPPPP/QQQQKQQQ w - - 0 1
+rrrrkrrr/rrrrrrrr/8/8/8/8/RRRRRRRR/RRRRKRRR w - - 0 1
+4k3/8/8/8/8/8/8/NNNNKNNN w - - 0 1

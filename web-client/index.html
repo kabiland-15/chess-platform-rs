@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    /* Put the saved look on the page before it is drawn, so the default one does not flash first. The settings are kept as
+       one JSON object (see app.js); the older, separate keys are still read when that object has not been saved yet. */
+    (function () {
+      var d = document.documentElement.dataset, s = null;
+      function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+      try { s = JSON.parse(get('chess.settings')); } catch (e) { s = null; }
+      s = s || {};
+      function pick(group, name, legacy, fallback) {
+        var v = s[group] && s[group][name];
+        if (v === undefined || v === null) v = legacy ? get('chess.' + legacy) : null;
+        return v === undefined || v === null || v === '' ? fallback : v;
+      }
+      function onOff(group, name, legacy) {
+        var v = pick(group, name, legacy, true);
+        return v === false || v === 'off' ? 'off' : 'on';
+      }
+      d.room = pick('board', 'room', 'room', 'club');
+      d.board = pick('board', 'theme', 'board', 'classic');
+      d.psize = pick('pieces', 'size', null, 'regular');
+      d.tilt = onOff('pieces', 'tilt');
+      d.shadow = onOff('pieces', 'shadow');
+      d.coords = onOff('onBoard', 'coordinates', 'coords');
+      d.dots = onOff('onBoard', 'legalMoves', 'dots');
+      d.lastmove = onOff('onBoard', 'lastMove', 'lastmove');
+      d.scorebar = onOff('onBoard', 'scoreBar', 'scorebar');
+      d.checkglow = onOff('onBoard', 'checkGlow');
+    })();
+  </script>
+</head>
+<body>
+<!-- The piece set. Drawn for this board; shapes are shared by both colours and painted by the two symbols at the end.
+     White pieces are ivory with a brown outline, black pieces are ebony with a pale rim, both shaded left to right like turned
+     wood. The page uses them with <use href="#w-k"> and so on. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="g-w" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#fffdf5"/>
+      <stop offset="0.5" stop-color="#f0e4c8"/>
+      <stop offset="1" stop-color="#bfae85"/>
+    </linearGradient>
+    <linearGradient id="g-b" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#7a6d63"/>
+      <stop offset="0.45" stop-color="#3b332d"/>
+      <stop offset="1" stop-color="#12100d"/>
+    </linearGradient>
+    <!-- a soft shine across the top of the head of a piece -->
+    <radialGradient id="g-shine" cx="0.35" cy="0.3" r="0.6">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- shapes -->
+    <g id="s-p">
+      <path d="M41 45 C42 60 38 70 31 79 L69 79 C62 70 58 60 59 45 Z"/>
+      <path d="M25 87 C25 81 29 78 35 78 L65 78 C71 78 75 81 75 87 Z"/>
+      <ellipse cx="50" cy="45" rx="13.5" ry="4.5"/>
+      <circle cx="50" cy="32" r="11.5"/>
+    </g>
+    <g id="s-r">
+      <path d="M35 39 H65 L63 52 L68 77 H32 L37 52 Z"/>
+      <path d="M24 87 C24 81 28 77 34 77 H66 C72 77 76 81 76 87 Z"/>
+      <path d="M30 17 H41 V25.5 H45.5 V17 H54.5 V25.5 H59 V17 H70 V35 L66 39.5 H34 L30 35 Z"/>
+    </g>
+    <g id="s-n">
+      <path d="M27 87 C27 80 30 76 34 72 C39 66 42 62 41 56 C37 58 32 61 28 61 C24 61 21 58 21.5 54 C22 50 26 45 30 40 C33 36 34 32 36 27 L37 15 L44 21 C46 20 49 19.5 52 20 C61 21 69 29 71 41 C73 52 71 64 70 75 L73 87 Z"/>
+      <path d="M25 88 C25 82 29 78 35 78 H65 C71 78 75 82 75 88 Z"/>
+    </g>
+    <g id="s-b">
+      <path d="M40 51 C41 63 38 72 31 79 H69 C62 72 59 63 60 51 Z"/>
+      <path d="M24 87 C24 81 28 78 34 78 H66 C72 78 76 81 76 87 Z"/>
+      <ellipse cx="50" cy="49" rx="14" ry="4.6"/>
+      <path d="M50 12 C60 22 66 30 64 39 C63 45 57 48 50 48 C43 48 37 45 36 39 C34 30 40 22 50 12 Z"/>
+      <circle cx="50" cy="10.5" r="4.2"/>
+    </g>
+    <g id="s-q">
+      <path d="M37 52 C39 64 37 72 29 80 H71 C63 72 61 64 63 52 Z"/>
+      <path d="M23 88 C23 82 27 79 33 79 H67 C73 79 77 82 77 88 Z"/>
+      <path d="M29 41 C40 47 60 47 71 41 L69 50 C58 55 42 55 31 50 Z"/>
+      <path d="M27 41 L22 21 L29 33 L36 15 L43 33 L50 12 L57 33 L64 15 L71 33 L78 21 L73 41 Z"/>
+      <circle cx="22" cy="19.5" r="3.4"/><circle cx="36" cy="13.5" r="3.4"/><circle cx="50" cy="10" r="3.6"/>
+      <circle cx="64" cy="13.5" r="3.4"/><circle cx="78" cy="19.5" r="3.4"/>
+    </g>
+    <g id="s-k">
+      <path d="M36 55 C38 66 36 73 28 80 H72 C64 73 62 66 64 55 Z"/>
+      <path d="M22 88 C22 82 26 79 32 79 H68 C74 79 78 82 78 88 Z"/>
+      <path d="M31 45 C40 50 60 50 69 45 L67 54 C58 59 42 59 33 54 Z"/>
+      <path d="M31 45 C29 34 37 27 50 27 C63 27 71 34 69 45 Z"/>
+      <path d="M46.5 4.5 H53.5 V10.5 H59.5 V17 H53.5 V25 H46.5 V17 H40.5 V10.5 H46.5 Z"/>
+    </g>
+
+    <!-- the small details drawn on top: lines, eye, shine. They use the colour of the symbol they sit in. -->
+    <g id="d-p" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.55">
+      <path d="M44.5 27 C45.5 24.5 47.5 23.5 50 23.5"/>
+      <path d="M43 52 C43.5 62 41 70 36.5 76"/>
+    </g>
+    <g id="d-r" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.55">
+      <path d="M35.5 46 H64.5"/><path d="M33 26 V33"/><path d="M39 56 L36 73"/>
+    </g>
+    <g id="d-n" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <path d="M50 24 C58 28 63 38 62 52" opacity="0.55"/>
+      <path d="M55 22 C65 28 68 40 66 57" opacity="0.4"/>
+      <path d="M33 58 C34.5 54 37 51.5 40 50.5" opacity="0.5"/>
+      <path d="M40 21 L42.5 25.5" opacity="0.6"/>
+      <ellipse cx="25.5" cy="53.5" rx="1.5" ry="1.1" fill="currentColor" stroke="none" opacity="0.8"/>
+      <circle cx="41.5" cy="32.5" r="2.3" fill="currentColor" stroke="none"/>
+    </g>
+    <g id="d-b" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.6">
+      <path d="M51 23 L57.5 33"/><path d="M44 17 C41.5 22 40.5 27 41 33" opacity="0.7"/>
+    </g>
+    <g id="d-q" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.55">
+      <path d="M39 57 C40 65 38.5 71 34 77"/><path d="M33 45 C41 49 59 49 67 45" opacity="0.7"/>
+    </g>
+    <g id="d-k" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.55">
+      <path d="M38.5 62 C39.5 68 38 72 34 77"/><path d="M36 33 C40 29 44 28 48 28"/><path d="M33 49 C41 53 59 53 67 49" opacity="0.7"/>
+    </g>
+
+    <!-- one symbol per piece. Fill and outline are inherited by the shapes. -->
+    <symbol id="cl-w-p" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="cl-w-r" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="cl-w-n" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="cl-w-b" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="cl-w-q" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="cl-w-k" viewBox="0 0 100 100"><g fill="url(#g-w)" stroke="#3a2b1e" stroke-width="2.4" stroke-linejoin="round" color="#3a2b1e"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+
+    <symbol id="cl-b-p" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="cl-b-r" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="cl-b-n" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="cl-b-b" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="cl-b-q" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="cl-b-k" viewBox="0 0 100 100"><g fill="url(#g-b)" stroke="#0c0a08" stroke-width="2.4" stroke-linejoin="round" color="#e9dcc3"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+
+    <!-- ================= the modern set: flat shapes, one hard shadow edge, cool colours, rounded corners ================= -->
+    <linearGradient id="mo-sh-w" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.6" stop-color="#2f3b5c" stop-opacity="0"/><stop offset="0.6" stop-color="#2f3b5c" stop-opacity="0.2"/>
+    </linearGradient>
+    <linearGradient id="mo-sh-b" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/><stop offset="0.6" stop-color="#000" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <g id="ms-p">
+      <circle cx="50" cy="30" r="12.5"/>
+      <path d="M40 44 H60 L65 74 H35 Z"/>
+      <rect x="26" y="74" width="48" height="13" rx="6.5"/>
+    </g>
+    <g id="ms-r">
+      <path d="M28 13 H40 V22 H45 V13 H55 V22 H60 V13 H72 V35 H28 Z"/>
+      <path d="M34 35 H66 L63 72 H37 Z"/>
+      <rect x="24" y="72" width="52" height="15" rx="6.5"/>
+    </g>
+    <g id="ms-n">
+      <path d="M27 87 L30 70 L42 56 L45 46 L31 51 L19 46 L22 33 L35 21 L40 9 L49 17 L62 19 L75 35 L77 56 L73 72 L75 87 Z"/>
+    </g>
+    <g id="ms-b">
+      <path d="M50 11 L65 31 C67 42 60 51 50 51 C40 51 33 42 35 31 Z"/>
+      <rect x="37" y="51" width="26" height="9" rx="4.5"/>
+      <path d="M41 60 H59 L63 74 H37 Z"/>
+      <rect x="25" y="74" width="50" height="13" rx="6.5"/>
+      <circle cx="50" cy="8.5" r="4.2"/>
+    </g>
+    <g id="ms-q">
+      <path d="M27 39 L20 19 L36 31 L50 11 L64 31 L80 19 L73 39 Z"/>
+      <rect x="29" y="39" width="42" height="9" rx="4.5"/>
+      <path d="M34 48 H66 L63 73 H37 Z"/>
+      <rect x="24" y="73" width="52" height="14" rx="6.5"/>
+      <circle cx="20" cy="17" r="3.8"/><circle cx="50" cy="8.5" r="3.8"/><circle cx="80" cy="17" r="3.8"/>
+    </g>
+    <g id="ms-k">
+      <rect x="45" y="3" width="10" height="26" rx="3"/>
+      <rect x="38" y="10" width="24" height="10" rx="3"/>
+      <path d="M30 46 C30 35 38 29 50 29 C62 29 70 35 70 46 Z"/>
+      <rect x="27" y="46" width="46" height="9" rx="4.5"/>
+      <path d="M34 55 H66 L63 73 H37 Z"/>
+      <rect x="23" y="73" width="54" height="14" rx="6.5"/>
+    </g>
+
+    <g id="md-p" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"><path d="M42.5 27 C43 24.5 44.5 23.5 46.5 23"/></g>
+    <g id="md-r" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"><path d="M34 35 H66"/></g>
+    <g id="md-n" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M49 17 L58 31 L57 48" opacity="0.45"/><path d="M62 19 L68 36 L66 56" opacity="0.35"/>
+      <circle cx="40.5" cy="32" r="2.4" fill="currentColor" stroke="none"/>
+      <path d="M22 34 L27 38" opacity="0.6"/>
+    </g>
+    <g id="md-b" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.55"><path d="M52 24 L58 34"/></g>
+    <g id="md-q" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"><path d="M36 39 H64"/></g>
+    <g id="md-k" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"><path d="M33 46 H67"/></g>
+
+    <symbol id="mo-w-p" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-p" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-p" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-p"/></g></symbol>
+    <symbol id="mo-w-r" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-r" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-r" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-r"/></g></symbol>
+    <symbol id="mo-w-n" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-n" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-n" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-n"/></g></symbol>
+    <symbol id="mo-w-b" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-b" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-b" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-b"/></g></symbol>
+    <symbol id="mo-w-q" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-q" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-q" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-q"/></g></symbol>
+    <symbol id="mo-w-k" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#2b3040"><use href="#ms-k" fill="#f7f5ef" stroke="#2b3040"/><use href="#ms-k" fill="url(#mo-sh-w)" stroke="none"/><use href="#md-k"/></g></symbol>
+    <symbol id="mo-b-p" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-p" fill="#3b404c" stroke="#14171d"/><use href="#ms-p" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-p"/></g></symbol>
+    <symbol id="mo-b-r" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-r" fill="#3b404c" stroke="#14171d"/><use href="#ms-r" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-r"/></g></symbol>
+    <symbol id="mo-b-n" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-n" fill="#3b404c" stroke="#14171d"/><use href="#ms-n" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-n"/></g></symbol>
+    <symbol id="mo-b-b" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-b" fill="#3b404c" stroke="#14171d"/><use href="#ms-b" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-b"/></g></symbol>
+    <symbol id="mo-b-q" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-q" fill="#3b404c" stroke="#14171d"/><use href="#ms-q" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-q"/></g></symbol>
+    <symbol id="mo-b-k" viewBox="0 0 100 100"><g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.3" color="#c7cedd"><use href="#ms-k" fill="#3b404c" stroke="#14171d"/><use href="#ms-k" fill="url(#mo-sh-b)" stroke="none"/><use href="#md-k"/></g></symbol>
+
+    <!-- ================= three more designs, painted over the shapes above ================= -->
+    <linearGradient id="g-gold" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#fff4c2"/><stop offset="0.5" stop-color="#e2b94a"/><stop offset="1" stop-color="#8f6a17"/>
+    </linearGradient>
+    <linearGradient id="g-bronze" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#a8725a"/><stop offset="0.5" stop-color="#4f2f22"/><stop offset="1" stop-color="#1b0e08"/>
+    </linearGradient>
+
+    <!-- Gilded: the turned shapes in gold and bronze -->
+    <symbol id="gd-w-p" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="gd-w-r" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="gd-w-n" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="gd-w-b" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="gd-w-q" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="gd-w-k" viewBox="0 0 100 100"><g fill="url(#g-gold)" stroke="#4a3208" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#4a3208"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+    <symbol id="gd-b-p" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="gd-b-r" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="gd-b-n" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="gd-b-b" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="gd-b-q" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="gd-b-k" viewBox="0 0 100 100"><g fill="url(#g-bronze)" stroke="#120804" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#f0cf8a"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+
+    <!-- Diagram: flat black and white, like a printed chess book -->
+    <symbol id="dg-w-p" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="dg-w-r" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="dg-w-n" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="dg-w-b" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="dg-w-q" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="dg-w-k" viewBox="0 0 100 100"><g fill="#ffffff" stroke="#161616" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#161616"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+    <symbol id="dg-b-p" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-p"/><use href="#d-p"/></g></symbol>
+    <symbol id="dg-b-r" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-r"/><use href="#d-r"/></g></symbol>
+    <symbol id="dg-b-n" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-n"/><use href="#d-n"/></g></symbol>
+    <symbol id="dg-b-b" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-b"/><use href="#d-b"/></g></symbol>
+    <symbol id="dg-b-q" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-q"/><use href="#d-q"/></g></symbol>
+    <symbol id="dg-b-k" viewBox="0 0 100 100"><g fill="#161616" stroke="#161616" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" color="#ffffff"><use href="#s-k"/><use href="#d-k"/></g></symbol>
+
+    <!-- Neon: dark bodies with a bright rim, so they read on any square -->
+    <symbol id="ne-w-p" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-p"/><use href="#md-p"/></g></symbol>
+    <symbol id="ne-w-r" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-r"/><use href="#md-r"/></g></symbol>
+    <symbol id="ne-w-n" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-n"/><use href="#md-n"/></g></symbol>
+    <symbol id="ne-w-b" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-b"/><use href="#md-b"/></g></symbol>
+    <symbol id="ne-w-q" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-q"/><use href="#md-q"/></g></symbol>
+    <symbol id="ne-w-k" viewBox="0 0 100 100"><g fill="#10364b" stroke="#6fe0ff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#bff3ff"><use href="#ms-k"/><use href="#md-k"/></g></symbol>
+    <symbol id="ne-b-p" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-p"/><use href="#md-p"/></g></symbol>
+    <symbol id="ne-b-r" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-r"/><use href="#md-r"/></g></symbol>
+    <symbol id="ne-b-n" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-n"/><use href="#md-n"/></g></symbol>
+    <symbol id="ne-b-b" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-b"/><use href="#md-b"/></g></symbol>
+    <symbol id="ne-b-q" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-q"/><use href="#md-q"/></g></symbol>
+    <symbol id="ne-b-k" viewBox="0 0 100 100"><g fill="#33122f" stroke="#ff6fc8" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" color="#ffc2e6"><use href="#ms-k"/><use href="#md-k"/></g></symbol>
+  </defs>
+</svg>
+
+  <header class="top">
+    <a class="brand" href="/" aria-label="Chess, home">
+      <span class="crest" aria-hidden="true">♞</span>
+      <span class="brand-name">Chess</span>
+    </a>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Sections">
+      <button role="tab" class="tab" data-tab="home" id="tab-home">Home</button>
+      <button role="tab" class="tab" data-tab="friends" id="tab-friends">Friends<span class="tab-dot hidden" id="dot-friends"></span></button>
+      <button role="tab" class="tab" data-tab="puzzles" id="tab-puzzles">Puzzles<span class="tab-count hidden" id="count-puzzles"></span></button>
+      <button role="tab" class="tab" data-tab="coach" id="tab-coach">Coach</button>
+      <button role="tab" class="tab" data-tab="settings" id="tab-settings">Settings</button>
+    </nav>
+    <div class="pills" aria-live="polite">
+      <span class="pill" id="pill-api" title="Is the HTTP API reachable?">API: checking…</span>
+      <span class="pill" id="pill-engine" title="Did Stockfish answer isready?">Engine: checking…</span>
+      <a class="pill link" id="link-docs" href="/api-docs" target="_blank" rel="noopener">API docs</a>
+    </div>
+  </header>
+
+  <div id="banner" class="banner hidden" role="alert"></div>
+  <div class="account-strip"><div class="account hidden" id="account"></div></div>
+
+  <main class="layout" id="page-play">
+    <section class="board-col">
+      <div class="playerbar hidden" id="bar-top">
+        <span class="dot" id="dot-top"></span><span class="pname" id="name-top"></span><span class="clock" id="clock-top"></span>
+      </div>
+      <div class="board-wrap">
+        <div class="evalbar" id="evalbar" title="Evaluation from White's point of view, as returned by the API">
+          <div class="eval-black" id="eval-black"></div>
+          <div class="eval-white" id="eval-white"></div>
+          <span class="eval-label" id="eval-label">—</span>
+        </div>
+        <div class="board" id="board" role="grid" aria-label="Chess board"></div>
+      </div>
+      <div class="playerbar hidden" id="bar-bottom">
+        <span class="dot" id="dot-bottom"></span><span class="pname" id="name-bottom"></span><span class="clock" id="clock-bottom"></span>
+      </div>
+      <div class="nav" role="group" aria-label="Browse the moves of this game">
+        <button id="btn-start" title="Back to the starting position (Home)">⏮</button>
+        <button id="btn-prev" title="Previous move (←)">◀ Previous</button>
+        <button id="btn-next" title="Next move (→). End jumps to the latest position.">Next ▶</button>
+        <button id="btn-flip" title="Turn the board around">⇅ Flip</button>
+      </div>
+      <div class="tray hidden" id="tray" aria-label="Piece tray">
+        <div class="tray-row" id="tray-white"></div>
+        <div class="tray-row" id="tray-black"></div>
+        <p class="hint">Drag a piece onto the board. Drag a piece off the board to remove it.</p>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="status" id="status" aria-live="polite">No game yet.</div>
+      <div class="notice hidden" id="notice" role="alert"></div>
+
+      <!-- ============ Home: play the computer ============ -->
+      <section class="box" id="box-play" data-for="home">
+        <h2 class="box-title">Play the computer</h2>
+        <p class="hint" id="bots-intro">Pick an opponent. Each one is Stockfish, held back to a different strength.</p>
+        <div class="bots" id="bots" role="radiogroup" aria-label="Opponent"></div>
+        <div class="row">
+          <label for="side">I play</label>
+          <select id="side"><option value="WHITE">White</option><option value="BLACK">Black</option></select>
+        </div>
+        <div class="row">
+          <label for="skill">Strength <output id="skill-out">10</output></label>
+          <input type="range" id="skill" min="0" max="20" step="1" value="10">
+        </div>
+        <p class="hint" id="skill-hint">0 is weakest, 20 is strongest.</p>
+        <button id="btn-new-play" class="primary wide">Start the game</button>
+        <button id="btn-opponents" type="button" class="linkish hidden">Choose a different opponent</button>
+      </section>
+
+      <div class="buttons" data-for="home">
+        <button id="btn-undo">Take back</button>
+        <button id="btn-analyse">Analyse</button>
+        <button id="btn-engine-move">Engine move</button>
+        <button id="btn-resign" class="danger">Resign</button>
+      </div>
+
+      <section class="box" id="box-sandbox-start" data-for="home">
+        <h2 class="box-title">Analysis board</h2>
+        <p class="hint">Set up any position, make moves for both sides and ask Stockfish what it thinks.</p>
+        <button id="btn-new-sandbox" class="wide">Open an analysis board</button>
+      </section>
+
+      <section class="box hidden" id="box-sandbox" data-for="home">
+        <h2 class="box-title">Set up the position</h2>
+        <div class="row segmented" role="radiogroup" aria-label="Board mode">
+          <label><input type="radio" name="sbmode" value="edit" checked> Edit position</label>
+          <label><input type="radio" name="sbmode" value="play"> Make moves</label>
+        </div>
+        <div id="editor">
+          <div class="row">
+            <label for="ed-side">Side to move</label>
+            <select id="ed-side"><option value="WHITE">White</option><option value="BLACK">Black</option></select>
+          </div>
+          <div class="row castling">
+            <span>Castling</span>
+            <label><input type="checkbox" id="c-wk"> White O-O</label>
+            <label><input type="checkbox" id="c-wq"> White O-O-O</label>
+            <label><input type="checkbox" id="c-bk"> Black O-O</label>
+            <label><input type="checkbox" id="c-bq"> Black O-O-O</label>
+          </div>
+          <div class="row">
+            <label for="ed-ep">En passant</label>
+            <select id="ed-ep"></select>
+          </div>
+          <div class="row">
+            <button id="btn-clear">Clear board</button>
+            <button id="btn-start-pos">Start position</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="box" id="box-analysis" data-for="home">
+        <h2 class="box-title">Analysis</h2>
+        <div class="row">
+          <label for="depth">Depth</label>
+          <input type="number" id="depth" min="1" max="25" value="18">
+          <label for="lines">Lines</label>
+          <select id="lines"><option>1</option><option>2</option><option>3</option></select>
+        </div>
+        <div class="reasons hidden" id="reasons"></div>
+        <div id="last-eval" class="last-eval hidden"></div>
+        <div id="lines-out" class="lines-out"></div>
+      </section>
+
+      <!-- ============ Friends ============ -->
+      <section class="box" id="box-friend" data-for="friends">
+        <h2 class="box-title">Play a friend</h2>
+        <div id="friend-new">
+          <ol class="steps">
+            <li>Choose the time and your colour.</li>
+            <li>Send the link you get to your friend.</li>
+            <li>The game starts the moment they open it.</li>
+          </ol>
+          <div class="row">
+            <label for="tc">Time</label>
+            <select id="tc">
+              <option value="none">Untimed</option>
+              <option value="60+0">1 min</option>
+              <option value="180+2">3 min + 2 s</option>
+              <option value="300+3" selected>5 min + 3 s</option>
+              <option value="600+0">10 min</option>
+              <option value="900+10">15 min + 10 s</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="fcolor">I play</label>
+            <select id="fcolor"><option value="RANDOM">Random</option><option value="WHITE">White</option><option value="BLACK">Black</option></select>
+          </div>
+          <button id="btn-invite" class="primary wide">Invite a friend</button>
+          <p class="hint" id="friend-hint"></p>
+        </div>
+        <div id="friend-live" class="hidden">
+          <div class="invite hidden" id="invite">
+            <input type="text" id="invite-link" readonly aria-label="Invitation link">
+            <button id="btn-copy">Copy link</button>
+          </div>
+          <p class="hint" id="friend-info"></p>
+          <div class="draw-offer hidden" id="draw-offer">
+            <span>Your friend offers a draw.</span>
+            <button id="btn-draw-accept" class="primary">Accept</button>
+            <button id="btn-draw-decline">Decline</button>
+          </div>
+          <div class="buttons match-buttons">
+            <button id="btn-m-resign" class="danger">Resign</button>
+            <button id="btn-m-draw">Offer draw</button>
+            <button id="btn-m-abort">Abort</button>
+            <button id="btn-m-claim" class="hidden">Claim the win</button>
+            <button id="btn-m-analyse" class="primary hidden">Analyse this game</button>
+            <button id="btn-m-leave" class="hidden">Close</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ Puzzles ============ -->
+      <section class="box" id="box-puzzles" data-for="puzzles">
+        <h2 class="box-title">Daily puzzles</h2>
+        <p class="hint" id="puzzle-status">Sign in to get puzzles made from your own games.</p>
+        <button id="btn-puzzle" class="primary wide">Solve a puzzle</button>
+        <div id="puzzle-live" class="hidden">
+          <div class="puzzle-title"><span class="badge" id="puzzle-kind"></span> <span id="puzzle-where"></span></div>
+          <p id="puzzle-text"></p>
+          <p class="hint" id="puzzle-hint"></p>
+          <div class="buttons match-buttons">
+            <button id="btn-puzzle-giveup" class="danger">Show me the answer</button>
+            <button id="btn-puzzle-close">Close</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="box" data-for="home friends">
+        <h2 class="box-title">Moves</h2>
+        <ol class="history" id="history"></ol>
+        <p class="hint" id="history-empty">No moves yet.</p>
+        <p class="hint hidden" id="review-status" aria-live="polite"></p>
+      </section>
+
+      <details class="box fen" data-for="home friends puzzles">
+        <summary>Position (FEN)</summary>
+        <code id="fen">—</code>
+      </details>
+    </aside>
+  </main>
+
+  <!-- ============ Coach ============ -->
+  <section class="coach" id="page-coach" aria-labelledby="coach-title">
+    <div class="settings-head">
+      <h2 id="coach-title">Coach</h2>
+      <p id="coach-status">Looking at your finished games…</p>
+    </div>
+    <div id="coach-body"></div>
+  </section>
+
+  <!-- ============ Settings ============ -->
+  <section class="settings" id="page-settings" aria-labelledby="settings-title">
+    <div class="settings-head">
+      <h2 id="settings-title">Settings</h2>
+      <p id="settings-status">Settings take effect at once.</p>
+    </div>
+
+    <div class="settings-grid">
+      <div class="box preview-box">
+        <h3 class="box-title">Preview</h3>
+        <div class="preview" id="look-preview" aria-hidden="true"></div>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">Room</h3>
+        <p class="hint">The look of the page around the board.</p>
+        <div class="choices" id="set-room" role="radiogroup" aria-label="Room"></div>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">Board</h3>
+        <p class="hint">The squares and the frame.</p>
+        <div class="choices" id="set-board" role="radiogroup" aria-label="Board"></div>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">Pieces</h3>
+        <p class="hint">Every design is drawn for the board.</p>
+        <div class="choices" id="set-pieces" role="radiogroup" aria-label="Pieces"></div>
+        <div class="options" id="set-pieces-more"></div>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">Movement</h3>
+        <div class="options" id="set-movement"></div>
+        <p class="hint" id="motion-note">How long a piece takes to cross the board. The computer’s reply is a little slower so it can be followed.</p>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">On the board</h3>
+        <div class="options" id="set-onboard"></div>
+      </div>
+
+      <div class="box">
+        <h3 class="box-title">About this server</h3>
+        <dl class="about" id="about">
+          <dt>Engine</dt><dd id="about-engine">checking…</dd>
+          <dt>Games are kept in</dt><dd id="about-store">checking…</dd>
+        </dl>
+        <p class="hint"><a href="/api-docs" target="_blank" rel="noopener">API reference</a> for building your own client.</p>
+        <button id="btn-reset-look" class="wide">Put every setting back</button>
+      </div>
+    </div>
+  </section>
+
+  <div id="promotion" class="promotion hidden" role="dialog" aria-label="Choose a promotion piece"></div>
+  <script src="app.js"></script>
+</body>
+</html>
