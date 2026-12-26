@@ -1,0 +1,38 @@
+# Builds the download zips for Linux, Windows and macOS and attaches them to a GitHub release.
+# Needs: the IAM and logbook repositories on GitHub, and (if they are private) a repository secret REPO_TOKEN
+# that can read them. Runs when a tag such as v0.1.0 is pushed.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ChessPlatform }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/IAM", path: IAM, token: "${{ secrets.REPO_TOKEN || github.token }}" }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/logbook", path: logbook, token: "${{ secrets.REPO_TOKEN || github.token }}" }
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: ChessPlatform/deploy/package/package.sh
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ChessPlatform/deploy/package/package.ps1
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd ChessPlatform
+          gh release create "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" target/package/*.zip --clobber
