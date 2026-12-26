@@ -748,6 +748,40 @@ async fn everything(coach: Arc<dyn CoachStore>, store: Arc<dyn Store>) {
         back.findings, c.findings,
         "twice is the same as once, tags and all, in ply order"
     );
+    // The list of lessons: analysed and classified games of the person, with only their own findings.
+    if let Some(f) = c.findings.first() {
+        let games = coach.lesson_games(&f.subject, V, 100).await.unwrap();
+        let listed = games
+            .iter()
+            .find(|g| g.kind == "MATCH" && g.id == good_match)
+            .expect("the classified match is listed");
+        let theirs: Vec<u32> = c
+            .findings
+            .iter()
+            .filter(|x| x.subject == f.subject)
+            .map(|x| x.ply)
+            .collect();
+        let got: Vec<u32> = listed.moves.iter().map(|m| m.swing.ply).collect();
+        assert_eq!(got, theirs);
+        assert!(listed.white || listed.black);
+        assert_eq!(listed.moves[0].san, f.san);
+        assert!(
+            coach
+                .lesson_games("nobody", V, 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            coach
+                .lesson_games(&f.subject, V, 0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    } else {
+        panic!("the classification under test has findings");
+    }
     assert_eq!(
         (back.classifier, back.features),
         (1, Some(GameFeatures::default()))

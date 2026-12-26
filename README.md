@@ -132,6 +132,8 @@ Every route is under `/api/v1`. JSON in, JSON out. Every endpoint that returns a
 | `GET /coach/status` | How many of your games the coach has analysed, skipped, and still has to do |
 | `GET /coach/games/{match\|game\|imported}/{id}` | What the coach found in one of your finished games: per side, the graded moves, accuracy, phases and thinking time; and the engine's evaluation of every position |
 | `GET /coach/games/{match\|game\|imported}/{id}/findings` | Your own moves in a finished game that gave something away, each with the position before it, what the engine preferred, and **tags** (a fork or mate you missed, a piece you left to be taken...) with their evidence |
+| `GET /coach/lessons` | Your newest analysed games, with how many mistakes you made in each and the move that turned it from winning or level into losing |
+| `GET /coach/games/{match\|game\|imported}/{id}/lesson` | The same moves as the findings, ready for a board: the position before and after, the legal moves so a better one can be tried, and the reasons |
 | `POST /coach/imports` | Import your own games from PGN text (`pgn`, and `asName` or `asColor`). Every move is replayed; each game is `imported`, `duplicate` or `refused` with the reason |
 | `GET /coach/plan` | This week's training plan: up to three weaknesses, each with the rate **before** the plan and **since** (intervals, number of chances, and a verdict that never claims a cause), and up to seven items (your own puzzles, a review of your costliest moves, games to play) with how far each is. `?week=YYYY-MM-DD` reads an earlier week |
 | `POST /coach/plan/items/{id}/done`, `/skip` | Tick a review (the only item nothing can see you do), or skip any item |
@@ -241,7 +243,8 @@ The sign-in service has its own database and its own keys. See [docs/INSTALL.md]
   `DEGRADED`. Live matches keep running, and their writes are retried every two seconds.
 * **Names are compared exactly.** The tables use `utf8mb4_0900_as_cs`, so the IAM service's ids `Alice` and `alice` are two
   people.
-* **Tables** are created by migrations in `crates/server/migrations/`, applied at start (`CHESS_DB_MIGRATE=true`) or by
+* **The schema** is pictured in [docs/schema.md](docs/schema.md).
+* **Tables** are created by `crates/server/migrations/0001_init.sql`, applied at start (`CHESS_DB_MIGRATE=true`) or by
   `chess-server migrate`. Migrations only go forward: take a backup first (`deploy/backup.sh`).
 * The URL holds a password, so it is never printed: not in the log, not in the settings dump, not in an error.
 
@@ -368,6 +371,10 @@ games the reference is a fixed placeholder (`reference.provisional` is true; the
 a category built on a motif rule that agreed poorly with Lichess (hanging piece, pin, discovered attack, back rank) carries a
 `caution`; and nothing shows a weakness *resolving* until the coach has watched a person for 60 days. See
 `docs/coaching-architecture.md` 14.
+
+**The Lessons tab.** Pick an analysed game and go through your moves that gave something away, on the board. It opens on the
+move that turned the game (from better than a 30% chance to 30% or worse, by the engine's evaluation), lets you try the better move,
+and shows your move, the engine's, and the reasons the coach recorded. No language model is involved.
 
 **The Coach tab (phase 4).** A page of its own (after Puzzles) that draws `GET /coach/overview`: accuracy by opponent, what costs you
 most (each with its mistakes, chances, interval, the dashed reference line and a *Show my moves* button for examples), what is

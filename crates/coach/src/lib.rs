@@ -11,6 +11,7 @@ pub mod analysis;
 pub mod classify;
 pub mod counters;
 pub mod job;
+pub mod lesson;
 pub mod motifs;
 pub mod pgn;
 pub mod plan;

@@ -5,7 +5,8 @@ use chrono::{NaiveDate, NaiveDateTime};
 use coach::job::{ANALYSE_GAME, dedupe_key};
 use coach::plan::{Focus, Item, Kind, Mark, Plan};
 use coach::ports::{
-    CounterRow, DONE, Example, ImportInfo, ImportSaved, ImportedGame, Opponent, PeerTotal, SKIPPED,
+    CounterRow, DONE, Example, ImportInfo, ImportSaved, ImportedGame, LessonGame, LessonMove,
+    Opponent, PeerTotal, SKIPPED,
 };
 use coach::{
     AnalysisRecord, Classification, CoachStatus, CoachStore, Discovery, GameRef, GameSource,
@@ -1376,6 +1377,74 @@ impl CoachStore for MySqlStore {
             .map(|r| Ok((r.try_get("source_kind")?, r.try_get("source_id")?)))
             .collect::<Result<_, sqlx::Error>>()
             .map_err(db)
+    }
+
+    async fn lesson_games(
+        &self,
+        subject: &str,
+        version: u32,
+        limit: u32,
+    ) -> StoreResult<Vec<LessonGame>> {
+        // One row for each finding, and one with no finding for a game without any.
+        let rows = sqlx::query(
+            "SELECT g.*, f.ply, f.san, f.grade, f.win_loss, f.eval_before, f.eval_after FROM ( \
+                 SELECT a.source_kind, a.source_id, a.played_at, c.opponent, \
+                        a.white_subject <=> ? AS is_white, a.black_subject <=> ? AS is_black \
+                 FROM coach_analysis a \
+                 JOIN coach_classification c ON c.source_kind = a.source_kind AND c.source_id = a.source_id AND c.version = a.version \
+                 WHERE a.version = ? AND a.status = ? AND (a.white_subject = ? OR a.black_subject = ?) \
+                 ORDER BY a.played_at DESC, a.source_kind, a.source_id LIMIT ? \
+             ) g \
+             LEFT JOIN coach_finding f ON f.source_kind = g.source_kind AND f.source_id = g.source_id AND f.version = ? AND f.subject = ? \
+             ORDER BY g.played_at DESC, g.source_kind, g.source_id, f.ply",
+        )
+        .bind(subject)
+        .bind(subject)
+        .bind(version)
+        .bind(DONE)
+        .bind(subject)
+        .bind(subject)
+        .bind(limit)
+        .bind(version)
+        .bind(subject)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let mut games: Vec<LessonGame> = Vec::new();
+        for r in &rows {
+            let kind: String = r.try_get("source_kind").map_err(db)?;
+            let id: String = r.try_get("source_id").map_err(db)?;
+            if games.last().is_none_or(|g| g.kind != kind || g.id != id) {
+                let code: u8 = r.try_get("opponent").map_err(db)?;
+                let opponent = Opponent::from_code(code).ok_or_else(|| {
+                    StoreError::Corrupt(format!("opponent {code} of game {id} is not known"))
+                })?;
+                games.push(LessonGame {
+                    kind,
+                    id,
+                    played_at: r.try_get("played_at").map_err(db)?,
+                    opponent,
+                    white: r.try_get::<i64, _>("is_white").map_err(db)? != 0,
+                    black: r.try_get::<i64, _>("is_black").map_err(db)? != 0,
+                    moves: Vec::new(),
+                });
+            }
+            let Some(ply) = r.try_get::<Option<u16>, _>("ply").map_err(db)? else {
+                continue;
+            };
+            let game = games.last_mut().expect("pushed above");
+            game.moves.push(LessonMove {
+                san: r.try_get("san").map_err(db)?,
+                grade: r.try_get("grade").map_err(db)?,
+                swing: coach::lesson::Swing {
+                    ply: ply.into(),
+                    win_loss: r.try_get("win_loss").map_err(db)?,
+                    eval_before: r.try_get("eval_before").map_err(db)?,
+                    eval_after: r.try_get("eval_after").map_err(db)?,
+                },
+            });
+        }
+        Ok(games)
     }
 
     async fn load_analysis(

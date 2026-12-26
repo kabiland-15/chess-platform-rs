@@ -194,6 +194,26 @@ pub struct ImportInfo {
     pub reason: Option<String>,
 }
 
+/// An analysed game of one person, with what their own moves gave away, as the list of lessons needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LessonGame {
+    pub kind: String,
+    pub id: String,
+    pub played_at: NaiveDateTime,
+    pub opponent: Opponent,
+    pub white: bool,
+    pub black: bool,
+    /// Their findings only, in ply order.
+    pub moves: Vec<LessonMove>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LessonMove {
+    pub san: String,
+    pub grade: String,
+    pub swing: crate::lesson::Swing,
+}
+
 /// A finished game as the coach reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameSource {
@@ -443,6 +463,14 @@ pub trait CoachStore: Send + Sync {
         version: u32,
         limit: u32,
     ) -> StoreResult<Vec<ImportInfo>>;
+
+    /// A person's analysed and classified games of analysis `version`, newest first.
+    async fn lesson_games(
+        &self,
+        subject: &str,
+        version: u32,
+        limit: u32,
+    ) -> StoreResult<Vec<LessonGame>>;
 
     /// Removes an imported game and everything derived from it: its analysis, findings, counters, style row and any waiting job.
     /// `false` when the person has no such game.

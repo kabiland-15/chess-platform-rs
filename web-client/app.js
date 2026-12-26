@@ -29,7 +29,7 @@
 
   // What Settings offers comes from the server (GET /settings/options); the page only knows the defaults it shows until
   // that answer arrives. The colours and shapes of every choice live in style.css and index.html under the same name.
-  const TABS = ['home', 'friends', 'puzzles', 'coach', 'settings'];
+  const TABS = ['home', 'friends', 'puzzles', 'lessons', 'coach', 'settings'];
   /** Tabs that are whole pages of their own and do not own the board. */
   const PAGE_TABS = ['coach', 'settings'];
   const DEFAULTS = {
@@ -118,6 +118,9 @@
     tab: pref('chess.tab', 'home', TABS),
     section: 'home',   // which of Home, Friends, Puzzles owns the board (Settings has none, so it keeps the last one)
     stash: {},         // what each section was showing when you left it: {game, view, flipped, hint}
+    lessons: null,     // the analysed games the Lessons tab lists
+    lessonsError: null,
+    lesson: null,      // the lesson on screen: {data, index, tried}
     database: null,    // last /health database object
     evalKept: null,    // the last score the bar showed, and for which game, so it can hold it while the next one is worked out
     flights: [],       // slides still in the air, so a redraw does not cut them short
@@ -590,6 +593,8 @@
     settingsOptions: () => call('GET', '/settings/options'),
     settings: () => call('GET', '/settings'),
     coachOverview: () => call('GET', '/coach/overview'),
+    coachLessons: () => call('GET', '/coach/lessons'),
+    coachLesson: (kind, id) => call('GET', '/coach/games/' + encodeURIComponent(kind.toLowerCase()) + '/' + encodeURIComponent(id) + '/lesson'),
     coachPlan: () => call('GET', '/coach/plan'),
     planDone: (id) => call('POST', '/coach/plan/items/' + encodeURIComponent(id) + '/done'),
     planSkip: (id) => call('POST', '/coach/plan/items/' + encodeURIComponent(id) + '/skip'),
@@ -685,6 +690,7 @@
     renderPanel();
     renderMatch();
     renderPuzzles();
+    renderLessons();
     renderCoach();
   }
 
@@ -716,7 +722,8 @@
       }
     }
     const shown = g ? viewPly() : 0;
-    const last = g && shown > 0 ? g.history[shown - 1].uci : null;
+    // A lesson has no list of moves: it says itself which move is on the board.
+    const last = g && shown > 0 ? g.history[shown - 1].uci : (g && g.mark) || null;
     const dests = live && state.selected ? destsFor(state.selected) : [];
     const frag = document.createDocumentFragment();
 
@@ -890,6 +897,7 @@
       text = needsSignIn() ? 'Sign in to play.'
         : state.section === 'friends' ? 'No match yet. Invite a friend to start one.'
           : state.section === 'puzzles' ? 'Press “Solve a puzzle” when you are ready.'
+          : state.section === 'lessons' ? 'Choose a game to learn from.'
             : 'No game yet. Choose an opponent, then press “Start the game”.';
     } else if (state.stepping) {
       text = 'Stockfish replies…';
@@ -902,6 +910,11 @@
     } else if (g.result) {
       text = 'Game over: ' + resultText(g.result);
       cls += ' over';
+    } else if (g.mode === 'LESSON') {
+      const side = g.turn === 'WHITE' ? 'White' : 'Black';
+      text = g.shows === 'before' ? side + ' to move. Find a better move than the one you played.'
+        : g.shows === 'played' ? 'The position after your move.'
+          : 'The position after the engine’s move.';
     } else if (g.mode === 'PUZZLE') {
       text = g.puzzle.status === 'SOLVED' ? 'Solved!'
         : g.puzzle.status === 'GAVE_UP' ? 'The answer is on the board.'
@@ -947,7 +960,7 @@
     const sandbox = !!g && g.mode === 'SANDBOX';
     const play = !!g && g.mode === 'PLAY';
     const match = inMatch();
-    const puzzle = inPuzzle();
+    const puzzle = inPuzzle() || inLesson();
 
     el.btnNewPlay.disabled = busy;
     el.btnNewSandbox.disabled = busy;
@@ -1038,7 +1051,7 @@
       state.evalKept = { game: g.id, pct: whitePct, label };
     }
     // During a match or a puzzle the engine's opinion is not for the players to see.
-    bar.classList.toggle('off', state.section !== 'home' || inMatch() || inPuzzle());
+    bar.classList.toggle('off', state.section !== 'home' || inMatch() || inPuzzle() || inLesson());
     bar.classList.toggle('pending', pending);
     el.evalBlack.style.height = (100 - whitePct) + '%';
     el.evalLabel.textContent = label;
@@ -1391,6 +1404,10 @@
     const g = state.game;
     if (g.mode === 'PUZZLE') {
       tryPuzzleMove(uci);
+      return;
+    }
+    if (g.mode === 'LESSON') {
+      tryLessonMove(uci);
       return;
     }
     if (g.mode === 'MATCH') {
@@ -2193,6 +2210,187 @@
     el.btnPuzzleGiveUp.disabled = !!state.busy;
   }
 
+  // ---------------------------------------------------------------- lessons
+  //
+  // One finished game at a time: each move of yours that gave something away, on the board, with the reasons the coach
+  // recorded. The server sends every position and the legal moves; this page only chooses which one to draw.
+
+  const inLesson = () => !!state.game && state.game.mode === 'LESSON';
+  const STANDING_TEXT = { WINNING: 'winning', LEVEL: 'level', LOSING: 'losing' };
+
+  async function loadLessons() {
+    if (!state.apiUp || !state.account || !state.account.signedIn) { renderLessons(); return; }
+    state.lessonsError = null;
+    try {
+      state.lessons = (await api.coachLessons()).games;
+    } catch (e) {
+      state.lessonsError = e instanceof ApiError ? e.message : 'Could not load.';
+    }
+    renderLessons();
+  }
+
+  async function openLesson(game) {
+    if (state.busy) return;
+    state.busy = 'Opening the lesson';
+    state.notice = null;
+    render();
+    try {
+      const data = await api.coachLesson(game.kind, game.id);
+      state.busy = null;
+      if (state.section !== 'lessons') { render(); return; }
+      if (!data.moments.length) {
+        state.notice = { message: 'None of your moves in this game gave enough away to make a lesson of.', reasons: [] };
+        render();
+        return;
+      }
+      state.lesson = { data, index: 0, tried: null };
+      state.flipped = data.moments[0].side === 'BLACK';
+      // Start at the move that turned the game, when there is one.
+      showMoment(Math.max(0, data.moments.findIndex((m) => m.ply === data.turningPly)), 'before');
+    } catch (e) {
+      state.busy = null;
+      matchProblem(e);
+      render();
+    }
+  }
+
+  /** Puts one position of a moment on the board: 'before' the move, after what was 'played', or after the 'best' move. */
+  function showMoment(index, shows) {
+    const l = state.lesson;
+    if (index !== l.index) l.tried = null;
+    l.index = index;
+    const m = l.data.moments[index];
+    const before = shows === 'before';
+    state.selected = null;
+    state.notice = null;
+    state.view = null;
+    closePromotion();
+    state.game = {
+      id: 'lesson:' + l.data.id + ':' + m.ply, mode: 'LESSON', shows,
+      fen: before ? m.fen : shows === 'played' ? m.fenAfter : m.bestFenAfter, startFen: m.fen,
+      mark: shows === 'played' ? m.uci : shows === 'best' ? m.bestUci : null,
+      turn: m.side, humanColor: m.side, legalMoves: before ? m.legalMoves : [],
+      history: [], lines: [], lastEvaluation: null, result: null, reasons: [], skillLevel: null,
+      check: false, checkSquare: null, review: null
+    };
+    render();
+  }
+
+  /** A move tried on a lesson's board. The coach kept one better move; anything else is only "not that one". */
+  function tryLessonMove(uci) {
+    const l = state.lesson;
+    const m = l.data.moments[l.index];
+    state.selected = null;
+    dropped = null;
+    if (uci === m.bestUci) {
+      l.tried = { right: true };
+      showMoment(l.index, 'best');
+      return;
+    }
+    l.tried = { right: false, again: uci === m.uci };
+    render();
+  }
+
+  function closeLesson() {
+    state.lesson = null;
+    state.game = null;
+    state.view = null;
+    state.flipped = false;
+    state.notice = null;
+    render();
+    loadLessons();
+  }
+
+  function renderLessons() {
+    const status = $('lesson-status');
+    const list = $('lesson-list');
+    const live = $('lesson-live');
+    list.replaceChildren();
+    live.replaceChildren();
+    const signedIn = !!state.account && state.account.signedIn;
+    const open = signedIn && !!state.lesson && inLesson();
+    live.classList.toggle('hidden', !open);
+    if (!signedIn) {
+      status.textContent = 'Lessons come from your own games, so they need sign-in.';
+      return;
+    }
+    if (open) { status.textContent = ''; drawMoment(live); return; }
+    if (state.lessonsError) { status.textContent = state.lessonsError; return; }
+    if (!state.lessons) { status.textContent = 'Looking at your finished games…'; return; }
+    status.textContent = state.lessons.length
+      ? 'Choose a game. Lessons show your moves that gave something away.'
+      : 'No analysed games yet. Finish a game, or import one on the Coach tab, and the coach’s worker will analyse it.';
+    state.lessons.forEach((g) => {
+      const b = node('button');
+      b.type = 'button';
+      b.disabled = !!state.busy;
+      const when = new Date(g.playedAt).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+      const who = g.against === 'IMPORTED' ? 'imported game' : 'against ' + (OPPONENT_NAMES[g.against] || g.against);
+      b.appendChild(node('span', null, when + ' · ' + who + (g.yourSide === 'both' ? '' : ' · as ' + g.yourSide)));
+      b.appendChild(node('span', 'small', plural(g.blunders, 'blunder') + ', ' + plural(g.mistakes, 'mistake') + ', ' + plural(g.inaccuracies, 'inaccuracy', 'inaccuracies')));
+      if (g.turningPoint) b.appendChild(node('span', 'small turning', 'Turned on ' + plyLabel(g.turningPoint.ply) + ' ' + g.turningPoint.san));
+      b.addEventListener('click', () => openLesson(g));
+      list.appendChild(b);
+    });
+  }
+
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
+  /** "12." or "12..." for the n-th half move of a game that began with White. */
+  const plyLabel = (ply) => Math.ceil(ply / 2) + (ply % 2 ? '.' : '...');
+
+  function drawMoment(box) {
+    const l = state.lesson;
+    const m = l.data.moments[l.index];
+    const shows = state.game.shows;
+    const move = m.moveNumber + (m.side === 'WHITE' ? '. ' : '... ');
+    const solved = shows === 'best' || (l.tried && l.tried.right);
+    const button = (text, act, disabled, cls) => {
+      const b = node('button', cls, text);
+      b.type = 'button';
+      b.disabled = !!disabled;
+      b.addEventListener('click', act);
+      return b;
+    };
+    const title = node('div', 'puzzle-title');
+    title.append(node('span', 'badge ' + m.grade, m.grade), node('span', null, ' ' + move + m.san));
+    box.appendChild(title);
+    box.appendChild(node('p', 'hint', 'Moment ' + (l.index + 1) + ' of ' + l.data.moments.length + ' · ' + m.phase.toLowerCase()));
+    if (m.ply === l.data.turningPly) box.appendChild(node('p', 'turning', 'This move turned the game.'));
+    box.appendChild(node('p', null, 'Before it the position was ' + STANDING_TEXT[m.standingBefore] + ' for you (' + m.winBefore + '% chance). After it: ' +
+      STANDING_TEXT[m.standingAfter] + ' (' + m.winAfter + '%).'));
+
+    if (l.tried && !l.tried.right) {
+      box.appendChild(node('p', 'hint warn', l.tried.again ? 'That is the move you played. Try another.' : 'Not the engine’s choice. Try again, or show the better move.'));
+    }
+    if (solved) {
+      box.appendChild(node('p', null, (l.tried && l.tried.right ? 'You found it. ' : '') + 'The better move was ' + move + m.bestSan + '.'));
+    }
+    // The reasons name the better move, so those about it wait until it is shown.
+    const reasons = m.tags.filter((t) => solved || t.role === 'ALLOWED');
+    if (reasons.length) {
+      const ul = node('ul');
+      reasons.forEach((t) => {
+        const lead = t.role === 'ALLOWED' ? 'After your move: ' : 'In the better move: ';
+        const facts = t.basis.map((f) => ' ' + f.charAt(0).toUpperCase() + f.slice(1) + '.').join('');
+        ul.appendChild(node('li', null, lead + t.title + '.' + facts));
+      });
+      box.appendChild(ul);
+    } else if (solved) {
+      box.appendChild(node('p', 'hint', 'The coach’s rules found no single reason for this one.'));
+    }
+
+    const tools = node('div', 'buttons');
+    tools.append(
+      button('Show my move', () => showMoment(l.index, 'played'), shows === 'played'),
+      button('Show better move', () => showMoment(l.index, 'best'), shows === 'best' || !m.bestFenAfter),
+      button('Try it again', () => { l.tried = null; showMoment(l.index, 'before'); }, shows === 'before' && !l.tried),
+      button('All games', closeLesson),
+      button('Previous moment', () => showMoment(l.index - 1, 'before'), l.index === 0),
+      button('Next moment', () => showMoment(l.index + 1, 'before'), l.index === l.data.moments.length - 1, 'primary')
+    );
+    box.appendChild(tools);
+  }
+
   // ---------------------------------------------------------------- sections: Home, Friends, Puzzles, Settings
   //
   // Home (the computer), Friends (a match) and Puzzles each own the board while they are open. Leaving one puts its board
@@ -2228,6 +2426,7 @@
     savePref('chess.tab', name);
     render();
     if (name === 'coach') loadCoach();
+    if (name === 'lessons') loadLessons();
     window.scrollTo(0, 0);
   }
 
@@ -3177,7 +3376,7 @@
       el.pillEngine.textContent = 'Engine: ' + (s === 'UP' ? (h.engine.name || 'up') : s === 'BUSY' ? 'busy' : 'down');
       el.pillEngine.className = 'pill ' + (s === 'UP' ? 'up' : s === 'BUSY' ? 'warn' : 'down');
       el.pillEngine.title = h.engine.message;
-      if (wasDown && state.game && !state.busy && !inMatch() && !inPuzzle()) {
+      if (wasDown && state.game && !state.busy && !inMatch() && !inPuzzle() && !inLesson()) {
         try { setGame(await api.get(state.game.id)); } catch (e) { /* resync failed, keep what we have */ }
       }
       // A match resyncs itself: its WebSocket reconnects and the server sends the whole state again.
@@ -3225,6 +3424,7 @@
     }
     render();
     if (state.tab === 'coach') loadCoach();
+    if (state.tab === 'lessons') loadLessons();
     await loadOptions();
     await syncSettings();
     // Puzzles belong to a signed-in person, so with sign-in off there is nothing to ask for.

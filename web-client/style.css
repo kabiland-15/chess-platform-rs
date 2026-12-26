@@ -129,7 +129,8 @@ a.pill.link:hover { border-color: var(--brass); color: var(--brass); }
 /* Which parts of the side panel belong to which section. */
 body[data-tab="home"] [data-for]:not([data-for~="home"]),
 body[data-tab="friends"] [data-for]:not([data-for~="friends"]),
-body[data-tab="puzzles"] [data-for]:not([data-for~="puzzles"]) { display: none !important; }
+body[data-tab="puzzles"] [data-for]:not([data-for~="puzzles"]),
+body[data-tab="lessons"] [data-for]:not([data-for~="lessons"]) { display: none !important; }
 body[data-tab="settings"] #page-play, body[data-tab="coach"] #page-play { display: none; }
 body:not([data-tab="settings"]) #page-settings { display: none; }
 body:not([data-tab="coach"]) #page-coach { display: none; }
@@ -416,3 +417,13 @@ html[data-scorebar="off"] { --bar-offset: 0px; }
 .coach .plan-item.skipped { opacity: 0.6; }
 .coach .plan-main { flex: 1; }
 .coach h4 { margin: 14px 0 6px; font: 600 15px/1.3 var(--serif); }
+
+/* lessons */
+.lesson-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.lesson-list button { text-align: left; display: block; width: 100%; }
+.lesson-list .small { display: block; font-weight: 400; color: var(--muted); }
+#lesson-live { margin-top: 8px; }
+#lesson-live p { margin: 6px 0; }
+#lesson-live ul { margin: 6px 0; padding-left: 18px; }
+#lesson-live .buttons { margin-top: 8px; }
+.turning { color: var(--danger); font-weight: 700; }

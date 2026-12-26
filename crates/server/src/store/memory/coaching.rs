@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use chrono::{Duration, NaiveDateTime};
 use coach::counters::Category;
 use coach::ports::{
-    CounterRow, DONE as ANALYSED, Example, ImportInfo, ImportSaved, ImportedGame, Opponent,
-    PeerTotal,
+    CounterRow, DONE as ANALYSED, Example, ImportInfo, ImportSaved, ImportedGame, LessonGame,
+    LessonMove, Opponent, PeerTotal,
 };
 use coach::ports::{DONE, SKIPPED};
 use coach::summary::Phase;
@@ -367,6 +367,61 @@ impl CoachStore for MemoryStore {
             })
             .collect();
         out.sort_by(|a, b| b.played_at.cmp(&a.played_at).then(a.id.cmp(&b.id)));
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    async fn lesson_games(
+        &self,
+        subject: &str,
+        version: u32,
+        limit: u32,
+    ) -> StoreResult<Vec<LessonGame>> {
+        let inner = self.lock();
+        let mut out: Vec<LessonGame> = inner
+            .coaching
+            .analyses
+            .values()
+            .filter(|a| a.version == version && a.status == DONE)
+            .filter_map(|a| {
+                let white = a.white.as_deref() == Some(subject);
+                let black = a.black.as_deref() == Some(subject);
+                let key = (a.source_kind.clone(), a.source_id.clone(), version);
+                let c = inner.coaching.classifications.get(&key)?;
+                (white || black).then(|| {
+                    let mut moves: Vec<LessonMove> = c
+                        .findings
+                        .iter()
+                        .filter(|f| f.subject == subject)
+                        .map(|f| LessonMove {
+                            san: f.san.clone(),
+                            grade: f.grade.clone(),
+                            swing: coach::lesson::Swing {
+                                ply: f.ply,
+                                eval_before: f.eval_before,
+                                eval_after: f.eval_after,
+                                win_loss: f.win_loss,
+                            },
+                        })
+                        .collect();
+                    moves.sort_by_key(|m| m.swing.ply);
+                    LessonGame {
+                        kind: a.source_kind.clone(),
+                        id: a.source_id.clone(),
+                        played_at: a.played_at,
+                        opponent: c.opponent,
+                        white,
+                        black,
+                        moves,
+                    }
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.played_at
+                .cmp(&a.played_at)
+                .then_with(|| (&a.kind, &a.id).cmp(&(&b.kind, &b.id)))
+        });
         out.truncate(limit as usize);
         Ok(out)
     }

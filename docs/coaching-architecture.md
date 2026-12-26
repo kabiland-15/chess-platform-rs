@@ -1,5 +1,8 @@
 # Chess Intelligence and Personalized Coaching: investigation and architecture proposal
 
+> The migration files this document names (`0003`…`0008`) have since been folded into one, `0001_init.sql`. The tables are
+> the same ones, with BIGINT keys; see [schema.md](schema.md).
+
 Status: **proposal; phases 1 and 2 are implemented (see "Phase 1 as built" and "Phase 2 as built" at the end).** Steps 1 to 3 of the brief. Every statement under "What the repository
 contains" was checked in the code; anything that is an estimate or comes from memory is marked as such.
 
