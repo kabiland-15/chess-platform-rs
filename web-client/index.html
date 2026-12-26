@@ -268,6 +268,7 @@
       <button role="tab" class="tab" data-tab="home" id="tab-home">Home</button>
       <button role="tab" class="tab" data-tab="friends" id="tab-friends">Friends<span class="tab-dot hidden" id="dot-friends"></span></button>
       <button role="tab" class="tab" data-tab="puzzles" id="tab-puzzles">Puzzles<span class="tab-count hidden" id="count-puzzles"></span></button>
+      <button role="tab" class="tab" data-tab="lessons" id="tab-lessons">Lessons</button>
       <button role="tab" class="tab" data-tab="coach" id="tab-coach">Coach</button>
       <button role="tab" class="tab" data-tab="settings" id="tab-settings">Settings</button>
     </nav>
@@ -452,6 +453,14 @@
         </div>
       </section>
 
+      <!-- ============ Lessons ============ -->
+      <section class="box" id="box-lessons" data-for="lessons">
+        <h2 class="box-title">Lessons from your games</h2>
+        <p class="hint" id="lesson-status" aria-live="polite">Sign in to see lessons from your own games.</p>
+        <div id="lesson-list" class="lesson-list"></div>
+        <div id="lesson-live" class="hidden"></div>
+      </section>
+
       <section class="box" data-for="home friends">
         <h2 class="box-title">Moves</h2>
         <ol class="history" id="history"></ol>
@@ -459,7 +468,7 @@
         <p class="hint hidden" id="review-status" aria-live="polite"></p>
       </section>
 
-      <details class="box fen" data-for="home friends puzzles">
+      <details class="box fen" data-for="home friends puzzles lessons">
         <summary>Position (FEN)</summary>
         <code id="fen">—</code>
       </details>

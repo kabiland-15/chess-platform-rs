@@ -366,6 +366,104 @@ async fn the_findings_of_a_game_are_your_own_moves_with_the_position_and_the_rea
 }
 
 #[tokio::test]
+async fn the_lesson_of_a_game_shows_where_it_turned_and_lets_a_better_move_be_tried() {
+    let w = world(true, |c| c.coach.min_plies = 4);
+    w.engine.script(
+        &Position::start().play_all(&FOOL[..3]).unwrap().fen(),
+        Score::mate_in(-1),
+    );
+    w.store
+        .save_match(&match_record("fool", &FOOL))
+        .await
+        .unwrap();
+    let none = w
+        .api
+        .get_as("dev-alice", "/api/v1/coach/lessons")
+        .await
+        .expect(200);
+    assert_eq!(none["games"], serde_json::json!([]));
+    assert_eq!(w.work().await, 1);
+
+    let listed = w
+        .api
+        .get_as("dev-alice", "/api/v1/coach/lessons")
+        .await
+        .expect(200);
+    let game = &listed["games"][0];
+    assert_eq!(
+        (game["kind"].as_str(), game["id"].as_str()),
+        (Some("MATCH"), Some("fool"))
+    );
+    assert_eq!(game["yourSide"], "white");
+    assert_eq!(game["against"], "HUMAN");
+    assert!(game["blunders"].as_u64().unwrap() >= 1, "{game}");
+    assert_eq!(
+        game["turningPoint"],
+        serde_json::json!({ "ply": 3, "san": "g4" })
+    );
+
+    let lesson = w
+        .api
+        .get_as("dev-alice", "/api/v1/coach/games/match/fool/lesson")
+        .await
+        .expect(200);
+    assert_eq!(lesson["turningPly"], 3);
+    let moment = lesson["moments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["ply"] == 3)
+        .expect("2.g4 is a moment");
+    let before = Position::start().play_all(&FOOL[..2]).unwrap();
+    assert_eq!(moment["moveNumber"], 2);
+    assert_eq!(moment["fen"], before.fen());
+    assert_eq!(
+        moment["fenAfter"],
+        Position::start().play_all(&FOOL[..3]).unwrap().fen()
+    );
+    let best = moment["bestUci"].as_str().expect("a better move");
+    assert_eq!(
+        moment["bestFenAfter"],
+        before.play(best).unwrap().after.fen()
+    );
+    assert!(
+        moment["legalMoves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == best)
+    );
+    assert_ne!(moment["standingBefore"], "LOSING");
+    assert_eq!(moment["standingAfter"], "LOSING");
+    assert!(
+        moment["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["motif"] == "mate")
+    );
+
+    // Bob played it too: it is in his list, but nothing of his turned it. Carol did not, so she sees neither.
+    let his = w
+        .api
+        .get_as("dev-bob", "/api/v1/coach/lessons")
+        .await
+        .expect(200);
+    assert_eq!(his["games"][0]["turningPoint"], serde_json::Value::Null);
+    let hers = w
+        .api
+        .get_as("dev-carol", "/api/v1/coach/lessons")
+        .await
+        .expect(200);
+    assert_eq!(hers["games"], serde_json::json!([]));
+    w.api
+        .get_as("dev-carol", "/api/v1/coach/games/match/fool/lesson")
+        .await
+        .expect(404);
+    w.api.get("/api/v1/coach/lessons").await.expect(401);
+}
+
+#[tokio::test]
 async fn a_game_analysed_before_the_classifier_existed_is_classified_from_its_stored_evaluations() {
     use chess_server::coach::ports::DONE;
     use chess_server::coach::{AnalysisRecord, PlyEval};

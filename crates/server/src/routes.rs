@@ -19,9 +19,9 @@ use crate::coach_plan_routes::{
 use crate::coach_routes::{
     categories as coach_categories, delete_import as coach_delete_import,
     findings as coach_findings, game as coach_game, import as coach_import,
-    imports as coach_imports, metrics as coach_metrics, overview as coach_overview,
-    status as coach_status, style as coach_style, weakness as coach_weakness,
-    weaknesses as coach_weaknesses,
+    imports as coach_imports, lesson_of_game as coach_lesson, lessons as coach_lessons,
+    metrics as coach_metrics, overview as coach_overview, status as coach_status,
+    style as coach_style, weakness as coach_weakness, weaknesses as coach_weaknesses,
 };
 #[cfg(any(test, feature = "test-doubles"))]
 use crate::config::AuthMode;
@@ -181,6 +181,8 @@ pub fn router(state: AppState, config: &Config) -> Router {
             "/api/v1/coach/games/{kind}/{id}/findings",
             get(coach_findings),
         )
+        .route("/api/v1/coach/games/{kind}/{id}/lesson", get(coach_lesson))
+        .route("/api/v1/coach/lessons", get(coach_lessons))
         .route("/api/v1/coach/categories", get(coach_categories))
         .route("/api/v1/coach/overview", get(coach_overview))
         .route("/api/v1/coach/style", get(coach_style))

@@ -99,11 +99,12 @@ cargo run --release -p server
 
 Running the tests on Windows is not supported: some of them use Unix-only stand-ins for Stockfish.
 
-## Upgrading from a version before BIGINT keys
+## A database made by an earlier version
 
-Migrations `0009` and `0010` change every table and cannot be undone. **Back up the database first** (`deploy/backup.sh`,
-or `mysqldump --single-transaction chess > chess.sql`), stop the server and the worker, run `chess-server migrate`, then
-start the new version.
+The tables are made by one migration, `crates/server/migrations/0001_init.sql`, meant for an empty database (see
+[schema.md](schema.md)). A database made before it was written cannot be upgraded: the server refuses to start on it. Keep
+a copy if you want the data (`mysqldump --single-transaction chess > chess.sql`), then drop the database and create it
+again with `deploy/mysql-setup.sql`.
 
 ## Id ranges
 

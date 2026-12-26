@@ -7,7 +7,8 @@ use chrono::{Duration, NaiveDateTime, SecondsFormat, Utc};
 use coach::counters::Category;
 use coach::ports::Opponent;
 use coach::weakness::{self, State as WeaknessState, Weakness, Window};
-use coach::{ANALYSIS_VERSION, Discovery};
+use coach::winprob::win_percent;
+use coach::{ANALYSIS_VERSION, Discovery, lesson};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -156,6 +157,66 @@ pub(crate) async fn game(
     })))
 }
 
+/// A game the person played, with everything the coach kept about it.
+struct MyGame {
+    record: coach::AnalysisRecord,
+    classified: coach::Classification,
+    source: coach::GameSource,
+    white: bool,
+    black: bool,
+}
+
+async fn my_game(
+    state: &AppState,
+    subject: &str,
+    kind: &str,
+    id: &str,
+) -> Result<MyGame, ApiError> {
+    let nothing = || {
+        ApiError::NotFound(
+            "The coach has no findings for this game and you. It may not be analysed yet, may be older than the coach looks back, or may not be yours."
+                .into(),
+        )
+    };
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "match" => "MATCH",
+        "game" => "GAME",
+        "imported" => "IMPORTED",
+        _ => return Err(nothing()),
+    };
+    let Some(store) = state.coach.as_ref() else {
+        return Err(nothing());
+    };
+    let storage = |e: coach::StoreError| ApiError::Storage(e.to_string());
+    let record = store
+        .load_analysis(kind, id, ANALYSIS_VERSION)
+        .await
+        .map_err(storage)?
+        .ok_or_else(nothing)?;
+    let white = record.white.as_deref() == Some(subject);
+    let black = record.black.as_deref() == Some(subject);
+    if !white && !black {
+        return Err(nothing());
+    }
+    let classified = store
+        .load_classification(kind, id, ANALYSIS_VERSION)
+        .await
+        .map_err(storage)?
+        .ok_or_else(nothing)?;
+    let source = store
+        .load_source(kind, id)
+        .await
+        .map_err(storage)?
+        .ok_or_else(nothing)?;
+    Ok(MyGame {
+        record,
+        classified,
+        source,
+        white,
+        black,
+    })
+}
+
 #[utoipa::path(
     get, path = "/api/v1/coach/games/{kind}/{id}/findings", tag = "Coach", security(("bearer" = [])),
     summary = "Your moves in one game that gave something away",
@@ -178,42 +239,13 @@ pub(crate) async fn findings(
     Path((kind, id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let who = person(&caller)?;
-    let nothing = || {
-        ApiError::NotFound(
-            "The coach has no findings for this game and you. It may not be analysed yet, may be older than the coach looks back, or may not be yours."
-                .into(),
-        )
-    };
-    let kind = match kind.to_ascii_lowercase().as_str() {
-        "match" => "MATCH",
-        "game" => "GAME",
-        "imported" => "IMPORTED",
-        _ => return Err(nothing()),
-    };
-    let Some(store) = state.coach.as_ref() else {
-        return Err(nothing());
-    };
-    let storage = |e: coach::StoreError| ApiError::Storage(e.to_string());
-    let record = store
-        .load_analysis(kind, &id, ANALYSIS_VERSION)
-        .await
-        .map_err(storage)?
-        .ok_or_else(nothing)?;
-    let white = record.white.as_deref() == Some(who.subject.as_str());
-    let black = record.black.as_deref() == Some(who.subject.as_str());
-    if !white && !black {
-        return Err(nothing());
-    }
-    let classified = store
-        .load_classification(kind, &id, ANALYSIS_VERSION)
-        .await
-        .map_err(storage)?
-        .ok_or_else(nothing)?;
-    let source = store
-        .load_source(kind, &id)
-        .await
-        .map_err(storage)?
-        .ok_or_else(nothing)?;
+    let MyGame {
+        record,
+        classified,
+        source,
+        white,
+        black,
+    } = my_game(&state, &who.subject, &kind, &id).await?;
     let fens: Vec<String> = coach::analysis::positions(&source.start_fen, &source.moves)
         .map(|all| all.iter().map(|p| p.fen()).collect())
         .unwrap_or_default();
@@ -226,22 +258,7 @@ pub(crate) async fn findings(
             v["fen"] = fens
                 .get(f.ply as usize - 1)
                 .map_or(Value::Null, |s| json!(s));
-            v["tags"] = Value::Array(
-                f.tags
-                    .iter()
-                    .map(|t| {
-                        json!({
-                            "motif": t.motif.key(),
-                            "title": t.motif.title(),
-                            "role": t.role.key(),
-                            "score": t.score,
-                            "move": t.shown_by,
-                            "squares": t.squares,
-                            "basis": t.basis,
-                        })
-                    })
-                    .collect(),
-            );
+            v["tags"] = tags_json(&f.tags);
             v
         })
         .collect();
@@ -257,6 +274,158 @@ pub(crate) async fn findings(
         "classifier": classified.classifier,
         "findings": mine,
         "features": features,
+    })))
+}
+
+fn tags_json(tags: &[coach::Tag]) -> Value {
+    tags.iter()
+        .map(|t| {
+            json!({
+                "motif": t.motif.key(),
+                "title": t.motif.title(),
+                "role": t.role.key(),
+                "score": t.score,
+                "move": t.shown_by,
+                "squares": t.squares,
+                "basis": t.basis,
+            })
+        })
+        .collect()
+}
+
+/// How many games the list of lessons goes back.
+const LESSONS_LISTED: u32 = 30;
+
+#[utoipa::path(
+    get, path = "/api/v1/coach/lessons", tag = "Coach", security(("bearer" = [])),
+    summary = "Your analysed games, with where each one turned",
+    description = "Your newest analysed games (at most 30). For each: how many inaccuracies, mistakes and blunders **you** made, and `turningPoint`: your move that took a winning or level position to a losing one (winning is a 70% chance or better, losing 30% or worse, both from the engine's evaluation). Of several such moves it is the one that gave the most away; `null` when no single move did that.",
+    responses(
+        (status = 200, description = "The games, newest first. Empty when the coach is off or has analysed nothing."),
+        (status = 401, description = "Not signed in.", body = ErrorBody),
+        (status = 409, description = "The server runs with sign-in off.", body = ErrorBody),
+        (status = 503, description = "The database could not be reached.", body = ErrorBody),
+    )
+)]
+pub(crate) async fn lessons(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<Value>, ApiError> {
+    let who = person(&caller)?;
+    let Some(store) = state.coach.as_ref() else {
+        return Ok(Json(json!({ "games": [] })));
+    };
+    let games = store
+        .lesson_games(&who.subject, ANALYSIS_VERSION, LESSONS_LISTED)
+        .await
+        .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let games: Vec<Value> = games
+        .iter()
+        .map(|g| {
+            let graded = |grade: &str| g.moves.iter().filter(|m| m.grade == grade).count();
+            let turned = lesson::turning_point(g.moves.iter().map(|m| m.swing));
+            let turning = turned.and_then(|ply| g.moves.iter().find(|m| m.swing.ply == ply));
+            json!({
+                "kind": g.kind,
+                "id": g.id,
+                "playedAt": at(g.played_at),
+                "against": g.opponent.key(),
+                "yourSide": side_of(g.white, g.black),
+                "inaccuracies": graded("Inaccuracy"),
+                "mistakes": graded("Mistake"),
+                "blunders": graded("Blunder"),
+                "turningPoint": turning.map(|m| json!({ "ply": m.swing.ply, "san": m.san })),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "games": games })))
+}
+
+fn side_of(white: bool, black: bool) -> &'static str {
+    match (white, black) {
+        (true, true) => "both",
+        (true, false) => "white",
+        _ => "black",
+    }
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/coach/games/{kind}/{id}/lesson", tag = "Coach", security(("bearer" = [])),
+    summary = "The lesson of one of your games",
+    description = "Each of your moves that gave something away (the same moves as `findings`), ready to be shown on a board: the position before it (`fen`) with every legal move (`legalMoves`) so a better one can be tried, the position after what you played (`fenAfter`) and after what the engine preferred (`bestFenAfter`), how the position stood before and after (`WINNING`, `LEVEL` or `LOSING`, with the chances in percent), and the recorded reasons (`tags`). `turningPly` is the move that took a winning or level position to a losing one, or `null`. 404 in the same cases as `findings`.",
+    params(
+        ("kind" = String, Path, description = "`match`, `game` or `imported`."),
+        ("id" = String, Path, description = "The match or game id."),
+    ),
+    responses(
+        (status = 200, description = "The lesson."),
+        (status = 401, description = "Not signed in.", body = ErrorBody),
+        (status = 404, description = "Not yours, not analysed or not classified yet.", body = ErrorBody),
+        (status = 409, description = "The server runs with sign-in off.", body = ErrorBody),
+        (status = 503, description = "The database could not be reached.", body = ErrorBody),
+    )
+)]
+pub(crate) async fn lesson_of_game(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((kind, id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let who = person(&caller)?;
+    let mine = my_game(&state, &who.subject, &kind, &id).await?;
+    let positions = coach::analysis::positions(&mine.source.start_fen, &mine.source.moves)
+        .map_err(|e| ApiError::Storage(e.to_string()))?;
+    let findings: Vec<_> = mine
+        .classified
+        .findings
+        .iter()
+        .filter(|f| f.subject == who.subject)
+        .collect();
+    let swing = |f: &coach::Finding| lesson::Swing {
+        ply: f.ply,
+        eval_before: f.eval_before,
+        eval_after: f.eval_after,
+        win_loss: f.win_loss,
+    };
+    let turning = lesson::turning_point(findings.iter().map(|f| swing(f)));
+    let moments: Vec<Value> = findings
+        .iter()
+        .filter_map(|f| {
+            let index = (f.ply as usize).checked_sub(1)?;
+            let (before, after) = (positions.get(index)?, positions.get(index + 1)?);
+            let best_after = f
+                .best_uci
+                .as_deref()
+                .and_then(|uci| before.play(uci).ok())
+                .map(|played| played.after.fen());
+            Some(json!({
+                "ply": f.ply,
+                "moveNumber": before.fullmove_number(),
+                "side": f.side,
+                "san": f.san,
+                "uci": f.uci,
+                "bestSan": f.best_san,
+                "bestUci": f.best_uci,
+                "grade": f.grade,
+                "phase": f.phase,
+                "fen": before.fen(),
+                "fenAfter": after.fen(),
+                "bestFenAfter": best_after,
+                "legalMoves": before.legal_moves().map(<[String]>::to_vec).unwrap_or_default(),
+                "standingBefore": lesson::Standing::of(f.eval_before).key(),
+                "standingAfter": lesson::Standing::of(f.eval_after).key(),
+                "winBefore": win_percent(f.eval_before).round(),
+                "winAfter": win_percent(f.eval_after).round(),
+                "tags": tags_json(&f.tags),
+            }))
+        })
+        .collect();
+    Ok(Json(json!({
+        "kind": mine.record.source_kind,
+        "id": mine.record.source_id,
+        "playedAt": at(mine.record.played_at),
+        "yourSide": side_of(mine.white, mine.black),
+        "turningPly": turning,
+        "moments": moments,
     })))
 }
 
