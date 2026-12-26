@@ -264,7 +264,7 @@ details.box summary { cursor: pointer; font-weight: 700; color: var(--muted); fo
 .playerbar .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; opacity: 0.5; }
 .playerbar .dot.on { background: var(--ok); opacity: 1; }
 .playerbar .dot.none { visibility: hidden; }
-.clock { min-width: 92px; text-align: center; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font: 700 22px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.clock { min-width: 92px; text-align: center; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: 700 22px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .clock:empty { display: none; }
 .clock.running { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .clock.low { color: var(--bad); border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad); }

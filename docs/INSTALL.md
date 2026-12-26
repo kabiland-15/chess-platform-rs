@@ -18,6 +18,10 @@ It writes `target/package/chess-bundle-<system>-<processor>.zip` with the IAM, t
 database scripts and a start script. On the server, install MySQL 8 and Stockfish, unzip, and follow `README.txt` inside.
 On Windows the zip is built by `deploy\package\package.ps1`.
 
+In `config/server.env`, `IAM_PUBLIC_URL` and `CHESS_PUBLIC_URL` are the only lines that change when the addresses change, and
+`RUN=iam` / `RUN=chess` puts the sign-in service on its own machine, shared by several applications. `README.txt` in the zip
+lists what a domain needs once: DNS, nginx with certificates, keys, mail and new databases.
+
 `.github/workflows/release.yml` builds all three zips on GitHub and attaches them to a release when a `v*` tag is pushed.
 It needs `IAM` and `logbook` on GitHub (and a `REPO_TOKEN` secret if they are private). **It has not been run**, and neither
 have the Windows scripts.
