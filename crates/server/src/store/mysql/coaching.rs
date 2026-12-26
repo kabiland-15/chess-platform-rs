@@ -14,9 +14,13 @@ use coach::{
 use sqlx::types::Json;
 use sqlx::{Row, mysql::MySqlRow};
 
-use super::MySqlStore;
+use super::{MySqlStore, StoreError as KeyError};
 
 fn db(e: sqlx::Error) -> StoreError {
+    StoreError::Unavailable(e.to_string())
+}
+
+fn keys(e: KeyError) -> StoreError {
     StoreError::Unavailable(e.to_string())
 }
 
@@ -413,10 +417,12 @@ impl CoachStore for MySqlStore {
         if have >= i64::from(max_total) {
             return Ok(ImportSaved::QuotaFull);
         }
+        let pk = self.next_id(Some(&g.subject)).await.map_err(keys)?;
         let done = sqlx::query(
-            "INSERT IGNORE INTO coach_import (id, subject, white, white_name, black_name, start_fen, moves, result, played_at, \
-               imported_at, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT IGNORE INTO coach_import (pk, id, subject, white, white_name, black_name, start_fen, moves, result, played_at, \
+               imported_at, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
+        .bind(pk)
         .bind(&g.id)
         .bind(&g.subject)
         .bind(g.white)
@@ -484,11 +490,17 @@ impl CoachStore for MySqlStore {
     }
 
     async fn save_plan(&self, plan: &Plan) -> StoreResult<bool> {
+        let mut pks = self
+            .ids(Some(&plan.subject), 1 + plan.items.len() as u64)
+            .await
+            .map_err(keys)?;
+        let pk = pks.next();
         let mut tx = self.pool.begin().await.map_err(db)?;
         let made = sqlx::query(
-            "INSERT IGNORE INTO coach_plan (id, subject, week_start, created_at, generator, focus, notes) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT IGNORE INTO coach_plan (pk, id, subject, week_start, created_at, generator, focus, notes) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
+        .bind(pk)
         .bind(&plan.id)
         .bind(&plan.subject)
         .bind(plan.week_start)
@@ -503,11 +515,12 @@ impl CoachStore for MySqlStore {
         if made == 0 {
             return Ok(false);
         }
-        for i in &plan.items {
+        for (i, pk) in plan.items.iter().zip(pks) {
             sqlx::query(
-                "INSERT INTO coach_plan_item (id, plan_id, position, focus_index, kind, target, done_at, skipped_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO coach_plan_item (pk, id, plan_id, position, focus_index, kind, target, done_at, skipped_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(pk)
             .bind(&i.id)
             .bind(&plan.id)
             .bind(i.position)
@@ -649,10 +662,12 @@ impl CoachStore for MySqlStore {
     }
 
     async fn enqueue(&self, job: &NewJob) -> StoreResult<bool> {
+        let id = self.next_id(None).await.map_err(keys)?;
         let done = sqlx::query(
-            "INSERT IGNORE INTO coach_job (kind, dedupe_key, source_kind, source_id, priority, status, attempts, run_after, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)",
+            "INSERT IGNORE INTO coach_job (id, kind, dedupe_key, source_kind, source_id, priority, status, attempts, run_after, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?)",
         )
+        .bind(id)
         .bind(&job.kind)
         .bind(&job.dedupe_key)
         .bind(&job.source_kind)
@@ -798,13 +813,15 @@ impl CoachStore for MySqlStore {
         }
         let evals = (!r.evals.is_empty()).then_some(Json(&r.evals));
         let summary = r.summary.as_ref().map(Json);
+        let pk = self.next_id(None).await.map_err(keys)?;
         sqlx::query(
-            "INSERT INTO coach_analysis (source_kind, source_id, version, status, reason, depth, engine, plies, white_subject, black_subject, played_at, evals, summary, analysed_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO coach_analysis (pk, source_kind, source_id, version, status, reason, depth, engine, plies, white_subject, black_subject, played_at, evals, summary, analysed_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON DUPLICATE KEY UPDATE status = VALUES(status), reason = VALUES(reason), depth = VALUES(depth), engine = VALUES(engine), \
                plies = VALUES(plies), white_subject = VALUES(white_subject), black_subject = VALUES(black_subject), \
                played_at = VALUES(played_at), evals = VALUES(evals), summary = VALUES(summary), analysed_at = VALUES(analysed_at)",
         )
+        .bind(pk)
         .bind(&r.source_kind)
         .bind(&r.source_id)
         .bind(r.version)
@@ -829,6 +846,22 @@ impl CoachStore for MySqlStore {
         if c.source_kind == "IMPORTED" && !self.import_exists(&c.source_id).await? {
             return Ok(());
         }
+        // Numbers first, so no transaction waits for a second connection (or holds a person's row while it writes).
+        let classification_pk = self.next_id(None).await.map_err(keys)?;
+        let mut counter_pks = Vec::with_capacity(c.counters.len());
+        for k in &c.counters {
+            counter_pks.push(self.next_id(Some(&k.subject)).await.map_err(keys)?);
+        }
+        let mut style_pks = Vec::with_capacity(c.styles.len());
+        for g in &c.styles {
+            style_pks.push(self.next_id(Some(&g.subject)).await.map_err(keys)?);
+        }
+        // One number for each finding and then one for each of its tags.
+        let mut finding_pks = Vec::with_capacity(c.findings.len());
+        for f in &c.findings {
+            let n = 1 + f.tags.len() as u64;
+            finding_pks.push(self.ids(Some(&f.subject), n).await.map_err(keys)?);
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Replace what was there: the old findings (and their tags) go, the new ones come.
         sqlx::query(
@@ -850,12 +883,13 @@ impl CoachStore for MySqlStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        for k in &c.counters {
+        for (k, pk) in c.counters.iter().zip(counter_pks) {
             sqlx::query(
-                "INSERT INTO coach_counter (source_kind, source_id, version, subject, category, opponent, phase, \
+                "INSERT INTO coach_counter (pk, source_kind, source_id, version, subject, category, opponent, phase, \
                    opportunities, failures, loss_sum, played_on) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(pk)
             .bind(&c.source_kind)
             .bind(&c.source_id)
             .bind(c.version)
@@ -880,13 +914,14 @@ impl CoachStore for MySqlStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        for g in &c.styles {
+        for (g, pk) in c.styles.iter().zip(style_pks) {
             sqlx::query(
-                "INSERT INTO coach_game_style (source_kind, source_id, version, subject, white, opponent, played_on, result, moves, \
+                "INSERT INTO coach_game_style (pk, source_kind, source_id, version, subject, white, opponent, played_on, result, moves, \
                    accuracy, avg_think_ms, best_eval, worst_eval, captures, queens_off_ply, castled_on_move, sharp_moves, \
                    sharp_failures, quiet_moves, quiet_failures, first_san, vs_san) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(pk)
             .bind(&c.source_kind)
             .bind(&c.source_id)
             .bind(c.version)
@@ -922,12 +957,15 @@ impl CoachStore for MySqlStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        for f in &c.findings {
-            let id = sqlx::query(
-                "INSERT INTO coach_finding (source_kind, source_id, version, ply, subject, side, uci, san, best_uci, best_san, \
+        for (f, mut pks) in c.findings.iter().zip(finding_pks) {
+            let id = pks.start;
+            pks.start += 1;
+            sqlx::query(
+                "INSERT INTO coach_finding (id, source_kind, source_id, version, ply, subject, side, uci, san, best_uci, best_san, \
                    phase, grade, cp_loss, win_loss, eval_before, eval_after, played_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
+            .bind(id)
             .bind(&c.source_kind)
             .bind(&c.source_id)
             .bind(c.version)
@@ -947,13 +985,13 @@ impl CoachStore for MySqlStore {
             .bind(c.played_at)
             .execute(&mut *tx)
             .await
-            .map_err(db)?
-            .last_insert_id();
-            for t in &f.tags {
+            .map_err(db)?;
+            for (t, pk) in f.tags.iter().zip(pks) {
                 sqlx::query(
-                    "INSERT INTO coach_finding_tag (finding_id, motif, role, score, shown_by, squares, basis) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO coach_finding_tag (pk, finding_id, motif, role, score, shown_by, squares, basis) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 )
+                .bind(pk)
                 .bind(id)
                 .bind(t.motif.code())
                 .bind(t.role.code())
@@ -967,11 +1005,12 @@ impl CoachStore for MySqlStore {
             }
         }
         sqlx::query(
-            "INSERT INTO coach_classification (source_kind, source_id, version, classifier, played_at, classified_at, features, opponent) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO coach_classification (pk, source_kind, source_id, version, classifier, played_at, classified_at, features, opponent) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON DUPLICATE KEY UPDATE classifier = VALUES(classifier), played_at = VALUES(played_at), \
                classified_at = VALUES(classified_at), features = VALUES(features), opponent = VALUES(opponent)",
         )
+        .bind(classification_pk)
         .bind(&c.source_kind)
         .bind(&c.source_id)
         .bind(c.version)

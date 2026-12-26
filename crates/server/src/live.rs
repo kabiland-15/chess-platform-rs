@@ -15,8 +15,7 @@
 //! The server pings every `CHESS_MATCH_HEARTBEAT_SECONDS`. A connection that has said nothing (not even a pong) for three
 //! times that is closed, which is how a player whose network has silently gone is noticed.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -36,6 +35,7 @@ use crate::error::ApiError;
 use crate::match_dto::MatchView;
 use crate::matches::{Action, MatchError, MatchHandle};
 use crate::routes::AppState;
+use crate::store::{Store, StoreError};
 
 /// The most a client may send in one message. The biggest real one is a move.
 const MAX_MESSAGE_BYTES: usize = 4096;
@@ -44,52 +44,40 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------- tickets
 
-struct Ticket {
-    subject: String,
-    match_id: String,
-    expires: Instant,
-}
-
-/// The one-use passes for opening a WebSocket. A ticket names the person and the match, works once, and expires.
+/// The one-use passes for opening a WebSocket. A ticket names the person and the match, works once, and expires. They
+/// are kept in the database, so a ticket from one server instance works on another.
 pub struct TicketStore {
     lifetime: Duration,
-    tickets: Mutex<HashMap<String, Ticket>>,
+    store: Arc<dyn Store>,
 }
 
 impl TicketStore {
-    pub fn new(lifetime: Duration) -> TicketStore {
-        TicketStore {
-            lifetime,
-            tickets: Mutex::new(HashMap::new()),
-        }
+    pub fn new(lifetime: Duration, store: Arc<dyn Store>) -> TicketStore {
+        TicketStore { lifetime, store }
     }
 
     pub fn lifetime(&self) -> Duration {
         self.lifetime
     }
 
-    pub fn issue(&self, subject: &str, match_id: &str) -> String {
+    pub async fn issue(&self, subject: &str, match_id: &str) -> Result<String, StoreError> {
         // Two random ids side by side: 244 bits nobody can guess.
         let ticket = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-        let now = Instant::now();
-        let mut tickets = self.tickets.lock().expect("tickets lock");
-        tickets.retain(|_, t| t.expires > now);
-        tickets.insert(
-            ticket.clone(),
-            Ticket {
-                subject: subject.to_string(),
-                match_id: match_id.to_string(),
-                expires: now + self.lifetime,
-            },
-        );
-        ticket
+        let now = chrono::Utc::now().naive_utc();
+        let expires =
+            now + chrono::Duration::milliseconds(self.lifetime.as_millis().min(1 << 40) as i64);
+        self.store
+            .save_ticket(&ticket, subject, match_id, expires, now)
+            .await?;
+        Ok(ticket)
     }
 
     /// Spends a ticket. `Some(subject)` only if it exists, is for this match, and has not expired. A ticket that is
     /// presented for the wrong match is spent anyway: whoever has it should not get a second try.
-    pub fn redeem(&self, ticket: &str, match_id: &str) -> Option<String> {
-        let found = self.tickets.lock().expect("tickets lock").remove(ticket)?;
-        (found.match_id == match_id && found.expires > Instant::now()).then_some(found.subject)
+    pub async fn redeem(&self, ticket: &str, match_id: &str) -> Result<Option<String>, StoreError> {
+        let now = chrono::Utc::now().naive_utc();
+        let found = self.store.redeem_ticket(ticket, now).await?;
+        Ok(found.and_then(|(subject, of)| (of == match_id).then_some(subject)))
     }
 }
 
@@ -169,7 +157,7 @@ pub(crate) async fn live(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let subject = match query.ticket {
-        Some(ticket) => state.tickets.redeem(&ticket, &id).ok_or_else(|| {
+        Some(ticket) => state.tickets.redeem(&ticket, &id).await?.ok_or_else(|| {
             ApiError::Unauthorized(AuthError::Invalid(
                 "the ticket is not valid, was already used, or has expired. Ask for a new one."
                     .into(),

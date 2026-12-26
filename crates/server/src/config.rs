@@ -46,9 +46,6 @@ pub struct Config {
     /// load balancer can send a match's requests to the right one by the start of its id (see "Scaling" in the README).
     /// Give each instance of a scaled setup its own.
     pub instance_id: String,
-    /// `CHESS_GAME_CACHE_IDLE_MINUTES`. A game nobody has used for this long is dropped from memory (it stays in the
-    /// database and is read back when someone opens it).
-    pub game_cache_idle_minutes: u64,
     pub database: DatabaseConfig,
     pub engine: EngineConfig,
     pub review: ReviewConfig,
@@ -60,8 +57,7 @@ pub struct Config {
 /// Where games, matches and puzzles are kept.
 #[derive(Clone)]
 pub struct DatabaseConfig {
-    /// `CHESS_DATABASE_URL`, like `mysql://chess_app:secret@127.0.0.1:3306/chess`. Without it everything is kept in
-    /// memory and lost when the server stops: fine for trying it out, not for friends.
+    /// `CHESS_DATABASE_URL`, like `mysql://chess_app:secret@127.0.0.1:3306/chess`. Required.
     pub url: Option<String>,
     /// `CHESS_DB_MAX_CONNECTIONS`. The most connections this instance keeps open. MySQL's own limit (`max_connections`,
     /// 151 by default) is shared with everything else that uses it, such as the sign-in service.
@@ -71,6 +67,11 @@ pub struct DatabaseConfig {
     /// `CHESS_DB_MIGRATE`. Create or update the tables when the server starts. Turn off where tables are managed by a
     /// separate step (`chess-server migrate`) and the server's database user may not change the schema.
     pub migrate: bool,
+    /// `CHESS_ID_BLOCK_SIZE`. How many id numbers a new account is given, and each extension.
+    pub id_block_size: u64,
+    /// `CHESS_ID_AUTO_EXTEND`. Give an account another block by itself when it uses one up (on by default). When off, its
+    /// writes are refused until `chess-server ids extend` is run.
+    pub id_auto_extend: bool,
 }
 
 // The URL holds a password, so it must never be printed by accident.
@@ -409,12 +410,13 @@ impl Default for Config {
             },
             public_facing: false,
             instance_id: "main".into(),
-            game_cache_idle_minutes: 30,
             database: DatabaseConfig {
                 url: None,
                 max_connections: 10,
                 acquire_timeout_seconds: 5,
                 migrate: true,
+                id_block_size: 1_000_000,
+                id_auto_extend: true,
             },
             puzzles: PuzzleConfig {
                 enabled: true,
@@ -496,10 +498,6 @@ impl Config {
                 .filter(|v| !v.trim().is_empty()),
             public_facing: flag("CHESS_PUBLIC_FACING", d.public_facing)?,
             instance_id,
-            game_cache_idle_minutes: number(
-                "CHESS_GAME_CACHE_IDLE_MINUTES",
-                d.game_cache_idle_minutes,
-            )?,
             database: DatabaseConfig {
                 url: std::env::var("CHESS_DATABASE_URL")
                     .ok()
@@ -510,6 +508,8 @@ impl Config {
                     d.database.acquire_timeout_seconds,
                 )?,
                 migrate: flag("CHESS_DB_MIGRATE", d.database.migrate)?,
+                id_block_size: number("CHESS_ID_BLOCK_SIZE", d.database.id_block_size)?,
+                id_auto_extend: flag("CHESS_ID_AUTO_EXTEND", d.database.id_auto_extend)?,
             },
             puzzles: PuzzleConfig {
                 enabled: flag("CHESS_PUZZLES_ENABLED", d.puzzles.enabled)?,
@@ -867,6 +867,8 @@ mod tests {
             max_connections: 5,
             acquire_timeout_seconds: 5,
             migrate: true,
+            id_block_size: 1_000_000,
+            id_auto_extend: true,
         };
         assert!(!format!("{config:?}").contains("hunter2"));
         assert!(

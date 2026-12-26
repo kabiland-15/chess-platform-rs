@@ -16,9 +16,7 @@ use uuid::Uuid;
 
 use crate::auth::Caller;
 use crate::config::EngineConfig;
-use crate::domain::{
-    Found, Game, GameCell, GameMode, GameRepository, GameSnapshot, MoveAssessment, Ply,
-};
+use crate::domain::{Game, GameCell, GameMode, GameRepository, GameSnapshot, MoveAssessment, Ply};
 use crate::dto::{color_name, termination_name};
 use crate::error::ApiError;
 use crate::review::ReviewService;
@@ -58,18 +56,13 @@ impl GameService {
     /// The game, if it exists and is open to the caller. A game that belongs to someone else is reported as not found,
     /// the same as one that does not exist, so the API does not reveal which game ids are real.
     async fn cell(&self, id: &str, caller: &Caller) -> Result<Arc<GameCell>, ApiError> {
-        let found = find_open(&self.repository, id, caller).await?;
-        if found.fresh {
-            // Read back from the database, so nothing has looked at it since: bring its review up to date.
-            self.reviews.schedule(&found.cell);
-        }
-        Ok(found.cell)
+        find_open(&self.repository, id, caller).await
     }
 
     /// Starts the review of a changed game in the background, and answers with a fresh copy that already says the game
     /// is under review, so a client knows to look again. Called after the game's lock has been released.
-    async fn reviewed(&self, cell: &Arc<GameCell>) -> GameSnapshot {
-        self.reviews.schedule(cell);
+    async fn reviewed(&self, cell: &Arc<GameCell>) -> Result<GameSnapshot, ApiError> {
+        self.reviews.schedule(cell).await;
         cell.snapshot().await
     }
 
@@ -97,7 +90,7 @@ impl GameService {
                 .repository
                 .create(game, caller.subject().map(str::to_owned))
                 .await?;
-            return Ok(self.reviewed(&cell).await);
+            return self.reviewed(&cell).await;
         }
 
         let start = match fen {
@@ -132,11 +125,14 @@ impl GameService {
             .repository
             .create(game, caller.subject().map(str::to_owned))
             .await?;
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     pub async fn get(&self, id: &str, caller: &Caller) -> Result<GameSnapshot, ApiError> {
-        Ok(self.cell(id, caller).await?.snapshot().await)
+        let cell = self.cell(id, caller).await?;
+        let game = cell.snapshot().await?;
+        self.reviews.resume(&cell, &game).await;
+        cell.snapshot().await
     }
 
     /// A board of the caller's own that holds the moves of a finished two-player match, so they can look it over with
@@ -166,7 +162,7 @@ impl GameService {
             .repository
             .create(game, caller.subject().map(str::to_owned))
             .await?;
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     // ------------------------------------------------------------------ moves
@@ -196,9 +192,10 @@ impl GameService {
             let mut mine_ply = ply(&mine);
             if game.mode == GameMode::Play {
                 // Only a person's own moves in a game against the computer are timed (an analysis board has no thinking).
-                mine_ply.think_ms = game
-                    .turn_started
-                    .map(|t| t.elapsed().as_millis().min(u128::from(u32::MAX)) as u32);
+                mine_ply.think_ms = game.turn_started.map(|t| {
+                    let spent = chrono::Utc::now().naive_utc() - t;
+                    spent.num_milliseconds().clamp(0, i64::from(u32::MAX)) as u32
+                });
             }
             let mut played = vec![mine_ply];
             let mut after = mine.after.clone();
@@ -229,7 +226,7 @@ impl GameService {
             game.commit(played, after.fen(), skill);
             cell.save(&mut game).await?;
         }
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     /// SANDBOX only. Stockfish plays its best move at full strength, searched to a fixed depth.
@@ -256,7 +253,7 @@ impl GameService {
             game.commit(vec![ply(&reply)], reply.after.fen(), None);
             cell.save(&mut game).await?;
         }
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     // ------------------------------------------------------------------ sandbox setup
@@ -280,7 +277,7 @@ impl GameService {
             game.reset(position.fen());
             cell.save(&mut game).await?;
         }
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     // ------------------------------------------------------------------ undo and resign
@@ -317,7 +314,7 @@ impl GameService {
             game.undo(remove);
             cell.save(&mut game).await?;
         }
-        Ok(self.reviewed(&cell).await)
+        self.reviewed(&cell).await
     }
 
     /// PLAY only. The human gives up.
@@ -336,7 +333,7 @@ impl GameService {
             game.resign(GameResult::win_for(winner, Termination::Resignation));
             cell.save(&mut game).await?;
         }
-        Ok(cell.snapshot().await)
+        cell.snapshot().await
     }
 
     // ------------------------------------------------------------------ helpers
@@ -377,11 +374,11 @@ async fn find_open(
     repository: &GameRepository,
     id: &str,
     caller: &Caller,
-) -> Result<Found, ApiError> {
+) -> Result<Arc<GameCell>, ApiError> {
     repository
         .find(id)
         .await?
-        .filter(|found| found.cell.is_open_to(caller.subject()))
+        .filter(|cell| cell.is_open_to(caller.subject()))
         .ok_or_else(|| ApiError::not_found(id))
 }
 
@@ -433,7 +430,7 @@ impl AnalysisService {
         depth: u32,
         multipv: u32,
     ) -> Result<GameSnapshot, ApiError> {
-        let cell = find_open(&self.repository, id, caller).await?.cell;
+        let cell = find_open(&self.repository, id, caller).await?;
         {
             let mut game = cell.game.lock().await;
             let position = Position::from_fen(&game.fen)?;
@@ -458,7 +455,7 @@ impl AnalysisService {
             game.record_analysis(lines, assessment, index);
             cell.save(&mut game).await?;
         }
-        Ok(cell.snapshot().await)
+        cell.snapshot().await
     }
 
     async fn assess(

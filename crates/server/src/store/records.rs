@@ -44,6 +44,10 @@ pub struct GameRecord {
     pub fen: String,
     pub moves: Vec<MoveRec>,
     pub result: Option<ResultRec>,
+    /// The last manual analysis, as JSON (see `crate::saved`).
+    pub analysis: Option<String>,
+    /// When the position was reached, so the next move can be timed.
+    pub turn_started_at: Option<NaiveDateTime>,
     /// The version this copy was read at (0 for a game that has never been written). A write must match the stored one.
     pub version: u64,
     pub created_at: NaiveDateTime,

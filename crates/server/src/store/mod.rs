@@ -12,6 +12,7 @@
 //! Records are plain data with no behaviour. Turning them into games and matches, and back, lives next to those types.
 
 pub mod convert;
+#[cfg(any(test, feature = "test-doubles"))]
 mod memory;
 mod mysql;
 mod records;
@@ -19,8 +20,9 @@ mod records;
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime};
 
+#[cfg(any(test, feature = "test-doubles"))]
 pub use memory::MemoryStore;
-pub use mysql::{DatabaseSettings, MySqlStore};
+pub use mysql::{DatabaseSettings, IdRange, MySqlStore, SYSTEM};
 pub use records::*;
 
 /// Why a read or write did not happen.
@@ -48,6 +50,11 @@ pub const SCAN_WINDOW_DAYS: i64 = 30;
 /// A run that says RUNNING for this long is taken to have died, and may be started again.
 pub const STALE_RUN_MINUTES: i64 = 120;
 
+/// How many reviewed positions one game keeps. The oldest are forgotten first.
+pub const MAX_REVIEWED_POSITIONS: usize = 1024;
+/// A review pass holds a game this long at a time, renewing as it goes. A pass whose server died is over after this.
+pub const REVIEW_LEASE_SECONDS: i64 = 120;
+
 #[async_trait]
 pub trait Store: Send + Sync {
     /// Is the database there? Used by the health check.
@@ -62,6 +69,53 @@ pub trait Store: Send + Sync {
     async fn update_game(&self, game: &GameRecord) -> StoreResult<u64>;
 
     async fn load_game(&self, id: &str) -> StoreResult<Option<GameRecord>>;
+
+    // ------------------------------------------------------------------ the review of a game
+
+    /// Keeps what the engine found for one position of a game.
+    async fn save_eval(&self, game_id: &str, fen: &str, eval: &str) -> StoreResult<()>;
+
+    /// Every `(fen, eval)` kept for a game.
+    async fn load_evals(&self, game_id: &str) -> StoreResult<Vec<(String, String)>>;
+
+    /// "The game changed." True when no pass holds the game, so the caller now does and must run one. Otherwise the pass
+    /// that holds it is told to go round again. Of any number of callers one gets true.
+    async fn review_request(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool>;
+
+    /// Asked by a pass that found nothing left to do. True: the game changed meanwhile, go round again. False: the game
+    /// is let go.
+    async fn review_continue(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<bool>;
+
+    /// A search succeeded: forget the old error and keep holding the game.
+    async fn review_progress(&self, game_id: &str, now: NaiveDateTime) -> StoreResult<()>;
+
+    /// The pass could not go on.
+    async fn review_fail(&self, game_id: &str, error: &str) -> StoreResult<()>;
+
+    /// Whether a pass holds the game, and why the last one stopped if it failed.
+    async fn review_state(
+        &self,
+        game_id: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<(bool, Option<String>)>;
+
+    // ------------------------------------------------------------------ WebSocket tickets
+
+    async fn save_ticket(
+        &self,
+        ticket: &str,
+        subject: &str,
+        match_id: &str,
+        expires: NaiveDateTime,
+        now: NaiveDateTime,
+    ) -> StoreResult<()>;
+
+    /// Spends a ticket: `(subject, match_id)` the first time, if it has not expired.
+    async fn redeem_ticket(
+        &self,
+        ticket: &str,
+        now: NaiveDateTime,
+    ) -> StoreResult<Option<(String, String)>>;
 
     // ------------------------------------------------------------------ matches
 

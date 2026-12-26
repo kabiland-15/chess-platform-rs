@@ -1,23 +1,19 @@
-//! Games, as the server keeps them in memory.
+//! Games. Nothing is kept between requests: each one reads the game from the database and writes it back.
 //!
 //! A [`Game`] stores only the start FEN, the plies and the current FEN. The rules live in `chess-core`. Everything the
 //! automatic review finds is stored by position (FEN), so a result stays correct whatever the game did since.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use chess_core::{Color, GameResult, MoveClassification, Position, Score, Termination, score};
 use chrono::NaiveDateTime;
 use engine::EngineLine;
 
 use crate::error::ApiError;
-use crate::review::ReviewState;
+use crate::saved;
 use crate::store::convert::{self, color_name, parse_color};
 use crate::store::{GameRecord, Store, StoreError, StoreStatus};
-
-/// How many reviewed positions one game remembers. The oldest are forgotten first.
-const MAX_REVIEWED_POSITIONS: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameMode {
@@ -94,11 +90,8 @@ pub struct Game {
     pub resignation: Option<GameResult>,
     /// The version of this game in the database, which a write must match. 0 until the game is first updated.
     pub version: u64,
-    /// When the person's turn began, for timing their move. Not stored: a game read back from the database has none, and
-    /// the first move after that goes unmeasured.
-    pub turn_started: Option<std::time::Instant>,
-    evals: HashMap<String, PositionEval>,
-    eval_order: VecDeque<String>,
+    /// When the person's turn began, for timing their move.
+    pub turn_started: Option<NaiveDateTime>,
 }
 
 impl Game {
@@ -121,9 +114,7 @@ impl Game {
             last_evaluation: None,
             resignation: None,
             version: 0,
-            turn_started: Some(std::time::Instant::now()),
-            evals: HashMap::new(),
-            eval_order: VecDeque::new(),
+            turn_started: Some(now_utc()),
         }
     }
 
@@ -148,6 +139,8 @@ impl Game {
             fen: self.fen.clone(),
             moves: convert::moves_rec(&self.history),
             result: self.resignation.map(convert::result_rec),
+            analysis: saved::write_analysis(&self.lines, self.last_evaluation.as_ref()),
+            turn_started_at: self.turn_started,
             version: self.version,
             created_at,
             updated_at,
@@ -186,7 +179,10 @@ impl Game {
             .map(convert::parse_result)
             .transpose()?;
         game.version = record.version;
-        game.turn_started = None;
+        game.turn_started = record.turn_started_at;
+        if let Some(json) = &record.analysis {
+            (game.lines, game.last_evaluation) = saved::read_analysis(json)?;
+        }
         Ok(game)
     }
 
@@ -194,7 +190,7 @@ impl Game {
     pub fn commit(&mut self, plies: Vec<Ply>, new_fen: String, new_skill: Option<u8>) {
         self.history.extend(plies);
         self.fen = new_fen;
-        self.turn_started = Some(std::time::Instant::now());
+        self.turn_started = Some(now_utc());
         if new_skill.is_some() {
             self.skill_level = new_skill;
         }
@@ -246,19 +242,12 @@ impl Game {
         self.last_evaluation = None;
     }
 
-    /// Stores what the review found for one position.
-    pub fn record_eval(&mut self, fen: String, eval: PositionEval) {
-        if self.evals.insert(fen.clone(), eval).is_none() {
-            self.eval_order.push_back(fen);
-            while self.eval_order.len() > MAX_REVIEWED_POSITIONS {
-                if let Some(oldest) = self.eval_order.pop_front() {
-                    self.evals.remove(&oldest);
-                }
-            }
-        }
-    }
-
-    pub fn snapshot(&self, review_running: bool, review_error: Option<String>) -> GameSnapshot {
+    pub fn snapshot(
+        &self,
+        evals: HashMap<String, PositionEval>,
+        review_running: bool,
+        review_error: Option<String>,
+    ) -> GameSnapshot {
         GameSnapshot {
             id: self.id.clone(),
             mode: self.mode,
@@ -270,7 +259,7 @@ impl Game {
             resignation: self.resignation,
             skill_level: self.skill_level,
             human_color: self.human_color,
-            evals: self.evals.clone(),
+            evals,
             review_running,
             review_error,
         }
@@ -300,17 +289,16 @@ pub struct GameSnapshot {
 
 // ---------------------------------------------------------------------- where games live
 
-/// A game and the review state that goes with it. The game is behind a lock; the review state has its own.
+/// A game as one request has it: read from the database, and written back if the request changes it. Two requests that
+/// change the same game at once are settled by the game's version: the second is told to reload.
 pub struct GameCell {
     /// Who created the game (the IAM service's id for them), or `None` when it was created with sign-in off.
     pub owner: Option<String>,
     pub created_at: NaiveDateTime,
+    pub id: String,
     pub game: tokio::sync::Mutex<Game>,
-    pub review: ReviewState,
-    store: Arc<dyn Store>,
+    pub store: Arc<dyn Store>,
     status: Arc<StoreStatus>,
-    last_used: AtomicI64,
-    stale: AtomicBool,
 }
 
 fn now_utc() -> NaiveDateTime {
@@ -327,18 +315,40 @@ impl GameCell {
         }
     }
 
-    /// A copy of the game as it is now, with the review's state at the same moment.
-    pub async fn snapshot(&self) -> GameSnapshot {
-        let game = self.game.lock().await;
-        game.snapshot(self.review.running(), self.review.error())
+    /// The game as this request has it, with what the review has found by now.
+    pub async fn snapshot(&self) -> Result<GameSnapshot, ApiError> {
+        let (evals, (running, error)) = tokio::try_join!(self.evals(), async {
+            self.store.review_state(&self.id, now_utc()).await
+        })
+        .map_err(|e| self.failed(e))?;
+        Ok(self.game.lock().await.snapshot(evals, running, error))
     }
 
-    /// Writes the game to the database. Call it, with the game still locked, right after changing it.
-    ///
-    /// If the database cannot be reached the game carries on in memory and the failure is remembered (the health check
-    /// shows it): every write is the whole game, so the next one that gets through brings the database up to date. If the
-    /// game was changed from somewhere else in the meantime (another server instance), this copy is dropped, the caller
-    /// is told to reload, and the next request reads the game afresh.
+    /// The game as the database has it now, for a review that outlives the request. `None` if it is gone.
+    pub async fn latest(&self) -> Result<Option<GameSnapshot>, StoreError> {
+        let Some(record) = self.store.load_game(&self.id).await? else {
+            return Ok(None);
+        };
+        let game = Game::from_record(&record)?;
+        Ok(Some(game.snapshot(self.evals().await?, true, None)))
+    }
+
+    async fn evals(&self) -> Result<HashMap<String, PositionEval>, StoreError> {
+        self.store
+            .load_evals(&self.id)
+            .await?
+            .into_iter()
+            .map(|(fen, json)| Ok((fen, saved::read_eval(&json)?)))
+            .collect()
+    }
+
+    fn failed(&self, e: StoreError) -> ApiError {
+        self.status.failed(e.to_string());
+        e.into()
+    }
+
+    /// Writes the game to the database. Call it, with the game still locked, right after changing it. A change that
+    /// cannot be written did not happen.
     pub async fn save(&self, game: &mut Game) -> Result<(), ApiError> {
         let record = game.to_record(&self.owner, self.created_at, now_utc());
         match self.store.update_game(&record).await {
@@ -347,53 +357,24 @@ impl GameCell {
                 self.status.ok();
                 Ok(())
             }
-            Err(StoreError::Conflict) => {
-                self.stale.store(true, Ordering::Relaxed);
-                Err(StoreError::Conflict.into())
-            }
+            Err(StoreError::Conflict) => Err(StoreError::Conflict.into()),
             Err(e) => {
-                tracing::error!(
-                    "Could not save game {}: {e}. It continues in memory.",
-                    game.id
-                );
-                self.status.failed(e.to_string());
-                Ok(())
+                tracing::error!("Could not save game {}: {e}", game.id);
+                Err(self.failed(e))
             }
         }
     }
-
-    fn touch(&self) {
-        self.last_used
-            .store(now_utc().and_utc().timestamp(), Ordering::Relaxed);
-    }
-
-    fn idle_seconds(&self) -> i64 {
-        now_utc().and_utc().timestamp() - self.last_used.load(Ordering::Relaxed)
-    }
 }
 
-/// What a lookup found.
-pub struct Found {
-    pub cell: Arc<GameCell>,
-    /// True when it was just read from the database, so nothing has looked at it since the server last held it.
-    pub fresh: bool,
-}
-
-/// The games in use, in memory, in front of the database. A game that is not here is read from the database; a game that
-/// has been idle for a while is dropped from here (it stays in the database).
+/// The games, which live in the database and nowhere else.
 pub struct GameRepository {
-    games: RwLock<HashMap<String, Arc<GameCell>>>,
     store: Arc<dyn Store>,
     status: Arc<StoreStatus>,
 }
 
 impl GameRepository {
     pub fn new(store: Arc<dyn Store>, status: Arc<StoreStatus>) -> GameRepository {
-        GameRepository {
-            games: RwLock::new(HashMap::new()),
-            store,
-            status,
-        }
+        GameRepository { store, status }
     }
 
     fn cell_for(
@@ -402,22 +383,17 @@ impl GameRepository {
         owner: Option<String>,
         created_at: NaiveDateTime,
     ) -> Arc<GameCell> {
-        let cell = Arc::new(GameCell {
+        Arc::new(GameCell {
             owner,
             created_at,
+            id: game.id.clone(),
             game: tokio::sync::Mutex::new(game),
-            review: ReviewState::default(),
             store: self.store.clone(),
             status: self.status.clone(),
-            last_used: AtomicI64::new(0),
-            stale: AtomicBool::new(false),
-        });
-        cell.touch();
-        cell
+        })
     }
 
-    /// Stores a new game, then keeps it in memory. If the database cannot take it the game is not created: a game that
-    /// would vanish with the next restart is worse than an error now.
+    /// Stores a new game. If the database cannot take it the game is not created.
     pub async fn create(
         &self,
         game: Game,
@@ -430,29 +406,10 @@ impl GameRepository {
             return Err(e.into());
         }
         self.status.ok();
-        let id = game.id.clone();
-        let cell = self.cell_for(game, owner, now);
-        self.games
-            .write()
-            .expect("games lock")
-            .insert(id, cell.clone());
-        Ok(cell)
+        Ok(self.cell_for(game, owner, now))
     }
 
-    pub async fn find(&self, id: &str) -> Result<Option<Found>, ApiError> {
-        let cached = self.games.read().expect("games lock").get(id).cloned();
-        logbook::branch!("games.held_in_memory", cached.is_some(), id = id);
-        if let Some(cell) = cached {
-            if !logbook::branch!(
-                "games.memory_copy_is_stale",
-                cell.stale.load(Ordering::Relaxed),
-                id = id
-            ) {
-                cell.touch();
-                return Ok(Some(Found { cell, fresh: false }));
-            }
-            self.games.write().expect("games lock").remove(id);
-        }
+    pub async fn find(&self, id: &str) -> Result<Option<Arc<GameCell>>, ApiError> {
         let record = match self.store.load_game(id).await {
             Ok(r) => {
                 self.status.ok();
@@ -467,38 +424,11 @@ impl GameRepository {
             return Ok(None);
         };
         let game = Game::from_record(&record)?;
-        let loaded = self.cell_for(game, record.owner.clone(), record.created_at);
-        // Two requests may have loaded the same game at once. The first one in wins and the other uses it.
-        let mut games = self.games.write().expect("games lock");
-        if let Some(existing) = games.get(id) {
-            existing.touch();
-            return Ok(Some(Found {
-                cell: existing.clone(),
-                fresh: false,
-            }));
-        }
-        games.insert(id.to_string(), loaded.clone());
-        Ok(Some(Found {
-            cell: loaded,
-            fresh: true,
-        }))
-    }
-
-    /// Drops games nobody has used for `idle_seconds`. Never one that is in use, or still being reviewed. Returns how many.
-    pub fn sweep(&self, idle_seconds: i64) -> usize {
-        let mut games = self.games.write().expect("games lock");
-        let before = games.len();
-        games.retain(|_, cell| {
-            Arc::strong_count(cell) > 1
-                || cell.review.running()
-                || cell.idle_seconds() < idle_seconds
-        });
-        before - games.len()
-    }
-
-    /// How many games are held in memory.
-    pub fn cached(&self) -> usize {
-        self.games.read().expect("games lock").len()
+        Ok(Some(self.cell_for(
+            game,
+            record.owner.clone(),
+            record.created_at,
+        )))
     }
 }
 
@@ -706,27 +636,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_game_dropped_from_memory_is_read_back_exactly() {
+    async fn a_game_is_read_back_exactly() {
         let (repository, _) = repository();
         let cell = repository
             .create(game("g1"), Some("alice".into()))
             .await
             .unwrap();
         play_two_moves(&cell).await;
-        let before = cell.snapshot().await;
-        drop(cell);
-
-        assert_eq!(
-            repository.sweep(0),
-            1,
-            "nobody holds it, so it leaves memory"
-        );
-        assert_eq!(repository.cached(), 0);
+        let before = cell.snapshot().await.unwrap();
 
         let found = repository.find("g1").await.unwrap().unwrap();
-        assert!(found.fresh, "it came from the database");
-        assert_eq!(found.cell.owner.as_deref(), Some("alice"));
-        let after = found.cell.snapshot().await;
+        assert_eq!(found.owner.as_deref(), Some("alice"));
+        let after = found.snapshot().await.unwrap();
         assert_eq!(after.fen, before.fen);
         assert_eq!(after.history.len(), 2);
         assert_eq!(after.history[1].san, "e5");
@@ -735,22 +656,10 @@ mod tests {
             after.history[1].classification,
             Some(MoveClassification::Good)
         );
-        // And the next lookup is from memory.
-        assert!(!repository.find("g1").await.unwrap().unwrap().fresh);
     }
 
     #[tokio::test]
-    async fn a_game_in_use_is_never_dropped() {
-        let (repository, _) = repository();
-        let held = repository.create(game("busy"), None).await.unwrap();
-        assert_eq!(repository.sweep(0), 0, "somebody holds it");
-        drop(held);
-        assert_eq!(repository.sweep(3600), 0, "it was used a moment ago");
-        assert_eq!(repository.sweep(0), 1);
-    }
-
-    #[tokio::test]
-    async fn a_game_changed_elsewhere_is_refused_and_read_afresh() {
+    async fn a_game_changed_elsewhere_is_refused() {
         let (repository, store) = repository();
         let cell = repository.create(game("shared"), None).await.unwrap();
 
@@ -762,13 +671,9 @@ mod tests {
         let mut g = cell.game.lock().await;
         let refused = cell.save(&mut g).await;
         assert!(matches!(refused, Err(ApiError::Conflict(_))));
-        drop(g);
-        drop(cell);
 
-        // The stale copy is not served again: the next lookup reads the game from the database.
         let found = repository.find("shared").await.unwrap().unwrap();
-        assert!(found.fresh);
-        assert_eq!(found.cell.game.lock().await.version, 1);
+        assert_eq!(found.game.lock().await.version, 1);
     }
 
     #[tokio::test]
@@ -784,7 +689,6 @@ mod tests {
         }];
         record.fen = "somewhere else".into();
         store.update_game(&record).await.unwrap();
-        repository.sweep(0);
         let result = repository.find("bad").await;
         assert!(
             matches!(result, Err(ApiError::Storage(_))),

@@ -196,7 +196,7 @@ pub(crate) async fn match_ticket(
     let who = person(&caller)?;
     find_mine(&state, &id, who).await?;
     Ok(Json(TicketView {
-        ticket: state.tickets.issue(&who.subject, &id),
+        ticket: state.tickets.issue(&who.subject, &id).await?,
         expires_in_seconds: state.tickets.lifetime().as_secs(),
     }))
 }

@@ -23,7 +23,9 @@ use crate::coach_routes::{
     status as coach_status, style as coach_style, weakness as coach_weakness,
     weaknesses as coach_weaknesses,
 };
-use crate::config::{AuthMode, Config, MatchConfig};
+#[cfg(any(test, feature = "test-doubles"))]
+use crate::config::AuthMode;
+use crate::config::{Config, MatchConfig};
 use crate::domain::{GameMode, GameRepository};
 use crate::dto::{
     AnalysisRequest, CreateGameRequest, DatabaseHealth, ErrorBody, GameModeDto, GameView,
@@ -42,7 +44,9 @@ use crate::puzzles::PuzzleService;
 use crate::review::ReviewService;
 use crate::service::{AnalysisService, CreateGameCommand, GameService};
 use crate::settings_routes::{get_settings, options, put_settings};
-use crate::store::{MemoryStore, Store, StoreStatus};
+#[cfg(any(test, feature = "test-doubles"))]
+use crate::store::MemoryStore;
+use crate::store::{Store, StoreStatus};
 use crate::{openapi, web};
 
 #[derive(Clone)]
@@ -65,7 +69,8 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Wires the services around one engine. Games live in memory only. Sign-in follows `config.auth` (off when unset).
+    #[cfg(any(test, feature = "test-doubles"))]
+    /// For tests: wires the services around one engine and the in-memory stand-in for the database. Sign-in follows `config.auth` (off when unset).
     pub fn new(config: &Config, engine: Arc<dyn ChessEngine>) -> AppState {
         let auth = Auth::for_mode(
             config.auth.unwrap_or(AuthMode::Off),
@@ -74,6 +79,7 @@ impl AppState {
         AppState::with_auth(config, engine, auth)
     }
 
+    #[cfg(any(test, feature = "test-doubles"))]
     /// Like [`AppState::new`], with the given way of checking people. Everything is kept in memory.
     pub fn with_auth(config: &Config, engine: Arc<dyn ChessEngine>, auth: Auth) -> AppState {
         AppState::with_store(
@@ -117,9 +123,10 @@ impl AppState {
                 store_status.clone(),
                 config.instance_id.clone(),
             )),
-            tickets: Arc::new(TicketStore::new(std::time::Duration::from_secs(
-                config.matches.ticket_seconds,
-            ))),
+            tickets: Arc::new(TicketStore::new(
+                std::time::Duration::from_secs(config.matches.ticket_seconds),
+                store.clone(),
+            )),
             match_limits: config.matches.clone(),
             store,
             store_status,

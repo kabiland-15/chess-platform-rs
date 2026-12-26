@@ -14,19 +14,14 @@ internet: see "Deploying on one machine".
 
 ## Run it
 
-Needs Rust (`brew install rust`) and Stockfish (`brew install stockfish`). MySQL 8 is needed to keep anything (see
-"Database"); without it the server runs, but everything is lost when it stops, and it says so in the log and in `/health`.
+Needs Rust (`brew install rust`), Stockfish (`brew install stockfish`) and MySQL 8. **Linux and Windows:
+[docs/INSTALL.md](docs/INSTALL.md).** Everything is kept in MySQL, so the server does not start without a database (create
+it first, see "Database"):
 
 ```bash
 export STOCKFISH_PATH="$(command -v stockfish)"
-./run.sh                        # builds a release binary and starts it on http://127.0.0.1:8080
-```
-
-With a database (create it first, see "Database"):
-
-```bash
 export CHESS_DATABASE_URL='mysql://chess_app:PASSWORD@127.0.0.1:3306/chess'
-./run.sh                        # creates the tables on first start
+./run.sh                        # builds, creates the tables, starts on http://127.0.0.1:8080
 ```
 
 Then open <http://localhost:8080>. The API reference is at <http://localhost:8080/api-docs>. Stop it with Ctrl+C.
@@ -72,12 +67,13 @@ needs the engine answers 503.
 | `CHESS_MATCH_ABANDON_GRACE_SECONDS` | `60` | How long a player may be gone before the opponent can claim the win |
 | `CHESS_MATCH_HEARTBEAT_SECONDS` | `15` | The server pings each WebSocket this often, and closes one that has been silent for three times as long |
 | `CHESS_WS_TICKET_SECONDS` | `30` | How long the one-use ticket for opening a WebSocket stays valid |
-| `CHESS_DATABASE_URL` | none | `mysql://user:password@host:3306/database`. Without it everything is kept in memory only |
+| `CHESS_DATABASE_URL` | none, **required** | `mysql://user:password@host:3306/database` |
+| `CHESS_ID_BLOCK_SIZE` | `1000000` | How many primary-key numbers an account is given at a time |
+| `CHESS_ID_AUTO_EXTEND` | `true` | Give another block by itself when one is used up (see "Primary keys") |
 | `CHESS_DB_MAX_CONNECTIONS`, `CHESS_DB_ACQUIRE_TIMEOUT_SECONDS` | `10`, `5` | Connections this instance keeps open (MySQL's own limit is shared with everything else on it), and how long a request waits for one |
 | `CHESS_DB_MIGRATE` | `true` | Create or update the tables at start. Say `false` where the server's database user may not change the schema, and run `chess-server migrate` instead |
 | `CHESS_INSTANCE_ID` | `main` | 1 to 12 lower-case letters and digits. Names this server, and starts every match id it makes (see "Scaling") |
 | `CHESS_PUBLIC_FACING` | `false` | `true` behind a reverse proxy. The server then refuses to run without a real sign-in setting, refuses the fake one, and with `CHESS_AUTH=iam` demands an `https` issuer |
-| `CHESS_GAME_CACHE_IDLE_MINUTES` | `30` | A game nobody has used for this long leaves memory (it stays in the database) |
 | `CHESS_PUZZLES_ENABLED` | `true` | The daily puzzle job |
 | `CHESS_PUZZLE_START_HOUR_UTC` | `3` | The job does not start for the day before this hour (UTC) |
 | `CHESS_PUZZLE_TICK_SECONDS` | `300` | How often it looks for people who are due. A person is done once a day however often it looks |
@@ -217,24 +213,32 @@ nothing for three heartbeats is closed, which is how a silently dead network is 
 **Draws.** An offer can be made once both players have moved. A move, or the other player's decline, withdraws it. If
 both players offer, that is an agreement. Either player may abort until both have moved.
 
-Matches live in memory, like games: a restart ends them.
+A live match is run in memory (its clocks and connections) and written to the database after every change.
 
 ## Database
 
-Games, matches and puzzles are kept in MySQL 8. Memory is a cache in front of it, so a restart loses nothing and a game
-nobody has touched for a while is dropped from memory and read back when someone opens it.
+Everything is kept in MySQL 8. Games, review results, review progress and WebSocket tickets are read from the database on
+each request; nothing about them is held in a server's memory. Only live matches run in memory (clocks and connections),
+and they are rebuilt from the database after a restart.
+
+### Primary keys
+
+Every primary key is a `BIGINT`, and no two rows of any two tables share a value, so a table that joins two others can
+refer to either by number. `users` holds each account's block (`range_start`, `range_end`, `last_used`), `user_id_ranges`
+every block it has ever had, `id_allocator` where the next block starts. The key column is `pk` (`id` in `users`,
+`user_id_ranges`, `id_allocator`, `coach_job`, `coach_finding`). The text ids the API shows are unchanged, as unique keys.
+The sign-in service has its own database and its own keys. See [docs/INSTALL.md](docs/INSTALL.md) for the `ids` commands.
 
 * **Games** are stored as the start position and the list of moves. Loading replays the moves with the rules from
   `chess-core`, and refuses a game that does not replay to the position it says it is in. Every write is the whole game
   with a version number, and a write from a stale copy is refused (this is what lets more than one server share the
-  database). The automatic review's results are not stored: they are worked out again when a game is opened.
+  database). The automatic review's results are stored per position in `game_evals`.
 * **Live matches** are written in the background after every change. After a restart each one is rebuilt: the board, the
   clocks (**the time the server was down is not charged to anybody**), and an open draw offer. Nobody is connected yet, so
   each player counts as gone from that moment, with the usual 60 seconds before the other can claim the win. An invitation
   nobody had accepted still works.
-* **If MySQL goes away:** games already in memory carry on, and the next change that gets through saves the whole game;
-  `/health` says `DEGRADED`. A new game or match cannot be made (it would vanish at the next restart), and says so with a 503
-  and `Retry-After`. Live matches keep running, and their writes are retried every two seconds.
+* **If MySQL goes away:** anything that reads or changes a game is refused with a 503 and `Retry-After`; `/health` says
+  `DEGRADED`. Live matches keep running, and their writes are retried every two seconds.
 * **Names are compared exactly.** The tables use `utf8mb4_0900_as_cs`, so the IAM service's ids `Alice` and `alice` are two
   people.
 * **Tables** are created by migrations in `crates/server/migrations/`, applied at start (`CHESS_DB_MIGRATE=true`) or by
@@ -424,8 +428,8 @@ What `deploy/` has (read `deploy/chess.env.example` first; every line is explain
 | `backup.sh` | A nightly `mysqldump --single-transaction`, keeping 14 |
 
 **Building needs three repositories side by side**, because logging and the IAM client come from separate ones:
-`chess-platform-rs/`, `logbook/` and `iam-rs/` in the same folder (`logbook = { path = "../logbook" }` and
-`iam-client = { path = "../iam-rs/crates/iam-client" }`). Once they are pushed to a git server, change those lines to
+`ChessPlatform/`, `logbook/` and `IAM/` in the same folder (`logbook = { path = "../logbook" }` and
+`iam-client = { path = "../IAM/crates/iam-client" }`). Once they are pushed to a git server, change those lines to
 `git = "..."` and the build no longer needs the folders. (Only the `iam-client` crate of `iam-rs` is used: this server
 depends on the IAM service's documented contract, not on its code or its database.)
 
@@ -633,7 +637,7 @@ draws, resigning, a flag falling by itself, leaving and coming back, a claim aft
 tickets, strangers, another site's page, and the API documentation).
 
 The MySQL tests run when `CHESS_TEST_DATABASE_URL` points at a scratch database (they never delete anything, so it can be
-shared and reused). Without it they are skipped and say so, and the same scenarios still run against the in-memory store.
+shared and reused). Without it they are skipped and say so, and the same scenarios still run against an in-memory stand-in that only test builds contain.
 
 ```bash
 mysql -u root -e "CREATE DATABASE chess_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_as_cs; \

@@ -44,6 +44,8 @@ async fn mysql() -> Option<Arc<MySqlStore>> {
         url,
         max_connections: 10,
         acquire_timeout: Duration::from_secs(10),
+        id_block_size: 1_000_000,
+        id_auto_extend: true,
     })
     .await
     .expect("the test database is reachable");
@@ -86,6 +88,8 @@ fn game(
         fen: START.into(),
         moves: moves(plies, Some(1500)),
         result: None,
+        analysis: None,
+        turn_started_at: None,
         version: 0,
         created_at: updated,
         updated_at: updated,

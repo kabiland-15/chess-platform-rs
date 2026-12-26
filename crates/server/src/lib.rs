@@ -30,6 +30,7 @@ pub mod puzzle_routes;
 pub mod puzzles;
 pub mod review;
 pub mod routes;
+mod saved;
 pub mod service;
 pub mod settings;
 pub mod settings_routes;

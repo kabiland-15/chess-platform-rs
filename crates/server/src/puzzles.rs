@@ -215,7 +215,7 @@ impl PuzzleService {
         if !logbook::branch!("puzzles.day_claimed", claimed, user = subject) {
             return Ok(RunResult::Skipped);
         }
-        logbook::job!(info, "puzzles", "run started user={subject}");
+        job_log("info", "run started".into(), subject);
         let started = std::time::Instant::now();
         let sources = match self
             .store
@@ -237,10 +237,10 @@ impl PuzzleService {
                     // Nothing has been recorded yet, so the whole run can simply be tried again.
                     let why = e.to_string();
                     self.store.release_run(subject, &why, now).await?;
-                    logbook::job!(
-                        warn,
-                        "puzzles",
-                        "engine unavailable, today was handed back user={subject}: {why}"
+                    job_log(
+                        "warn",
+                        format!("engine unavailable, today was handed back: {why}"),
+                        subject,
                     );
                     return Ok(RunResult::EngineUnavailable(why));
                 }
@@ -311,11 +311,13 @@ impl PuzzleService {
                 Utc::now().naive_utc(),
             )
             .await?;
-        logbook::job!(
-            info,
-            "puzzles",
-            "run done user={subject} games={games} made={made} took={}ms",
-            started.elapsed().as_millis()
+        job_log(
+            "info",
+            format!(
+                "run done games={games} made={made} took={}ms",
+                started.elapsed().as_millis()
+            ),
+            subject,
         );
         Ok(RunResult::Done {
             games_scanned: games,
@@ -752,4 +754,16 @@ pub fn spawn(service: Arc<PuzzleService>) {
             }
         }
     });
+}
+
+/// One line of the jobs log about one person's run, with the person in `user_id`.
+fn job_log(level: &str, message: String, subject: &str) {
+    // The record always has a message and a known level, so this cannot fail.
+    let _ = logbook::log_value(serde_json::json!({
+        "log_type": "job",
+        "level": level,
+        "component": "puzzles",
+        "user_id": subject,
+        "log_message": message,
+    }));
 }

@@ -21,4 +21,4 @@ coach = { path = "crates/coach" }
 # The logging framework lives in its own repository, next to this one.
 logbook = { path = "../logbook" }
 # What an application needs to accept the IAM service's tokens (also its own repository, next to this one).
-iam-client = { path = "../iam-rs/crates/iam-client" }
+iam-client = { path = "../IAM/crates/iam-client" }

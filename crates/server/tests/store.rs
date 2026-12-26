@@ -34,6 +34,8 @@ async fn mysql() -> Option<Arc<MySqlStore>> {
         url,
         max_connections: 10,
         acquire_timeout: Duration::from_secs(10),
+        id_block_size: 1_000_000,
+        id_auto_extend: true,
     })
     .await
     .expect("the test database is reachable");
@@ -67,6 +69,8 @@ fn game(id: &str, owner: &str, plies: usize, when: NaiveDateTime) -> GameRecord 
         fen: "r1bqkb1r/1ppp1ppp/p1n2n2/2b1p3/2B1P3/2PP1N2/PP1N1PPP/R1BQK2R w KQkq - 0 7".into(),
         moves: moves(plies),
         result: None,
+        analysis: None,
+        turn_started_at: None,
         version: 0,
         created_at: when,
         updated_at: when,
@@ -697,7 +701,72 @@ async fn settings_are_kept_per_person_and_the_last_save_wins(store: &dyn Store) 
     );
 }
 
+async fn a_review_is_held_by_one_pass_at_a_time(store: &dyn Store) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = at("2026-03-01", "10:00:00");
+    assert!(
+        store.review_request(&id, now).await.unwrap(),
+        "the first starts a pass"
+    );
+    assert!(!store.review_request(&id, now).await.unwrap());
+    assert!(
+        !store.review_request(&id, now).await.unwrap(),
+        "asking twice changes nothing"
+    );
+    assert_eq!(store.review_state(&id, now).await.unwrap(), (true, None));
+    assert!(
+        store.review_continue(&id, now).await.unwrap(),
+        "go round once more"
+    );
+    assert!(!store.review_continue(&id, now).await.unwrap(), "then stop");
+    assert_eq!(store.review_state(&id, now).await.unwrap(), (false, None));
+
+    assert!(store.review_request(&id, now).await.unwrap());
+    store.review_fail(&id, "the engine is down").await.unwrap();
+    let (running, error) = store.review_state(&id, now).await.unwrap();
+    assert!(!running);
+    assert_eq!(error.as_deref(), Some("the engine is down"));
+    assert!(store.review_request(&id, now).await.unwrap());
+    store.review_progress(&id, now).await.unwrap();
+    assert_eq!(store.review_state(&id, now).await.unwrap(), (true, None));
+    // A server that died leaves nothing stuck.
+    let later = now + chrono::Duration::seconds(REVIEW_LEASE_SECONDS + 1);
+    assert!(store.review_request(&id, later).await.unwrap());
+
+    store.save_eval(&id, "fen-a", "1").await.unwrap();
+    store.save_eval(&id, "fen-a", "2").await.unwrap();
+    store.save_eval(&id, "fen-b", "3").await.unwrap();
+    let mut evals = store.load_evals(&id).await.unwrap();
+    evals.sort();
+    assert_eq!(
+        evals,
+        [("fen-a".into(), "2".into()), ("fen-b".into(), "3".into())]
+    );
+}
+
+async fn a_ticket_works_once_and_expires(store: &dyn Store) {
+    let now = at("2026-03-01", "10:00:00");
+    let soon = now + chrono::Duration::seconds(30);
+    let (ticket, old) = (unique("ticket"), unique("old"));
+    store
+        .save_ticket(&ticket, "alice", "main-1", soon, now)
+        .await
+        .unwrap();
+    store
+        .save_ticket(&old, "alice", "main-1", soon, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.redeem_ticket(&ticket, now).await.unwrap(),
+        Some(("alice".into(), "main-1".into()))
+    );
+    assert_eq!(store.redeem_ticket(&ticket, now).await.unwrap(), None);
+    assert_eq!(store.redeem_ticket(&old, soon).await.unwrap(), None);
+}
+
 async fn everything(store: Arc<dyn Store>) {
+    a_review_is_held_by_one_pass_at_a_time(store.as_ref()).await;
+    a_ticket_works_once_and_expires(store.as_ref()).await;
     store.ping().await.unwrap();
     games_are_stored_and_guarded_by_version(&*store).await;
     matches_keep_the_newest_write(&*store).await;
@@ -739,6 +808,8 @@ async fn an_unreachable_database_is_reported_not_hidden() {
         url: "mysql://nobody:nothing@127.0.0.1:1/none".into(),
         max_connections: 1,
         acquire_timeout: Duration::from_secs(2),
+        id_block_size: 1_000_000,
+        id_auto_extend: true,
     })
     .await;
     assert!(matches!(result, Err(StoreError::Unavailable(_))));

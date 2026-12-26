@@ -32,8 +32,10 @@ use uuid::Uuid;
 use crate::auth::Principal;
 use crate::config::MatchConfig;
 use crate::domain::Ply;
+#[cfg(any(test, feature = "test-doubles"))]
+use crate::store::MemoryStore;
 use crate::store::convert::{self, color_name, parse_color};
-use crate::store::{MatchRecord, MemoryStore, SeatRec, Store, StoreError, StoreStatus};
+use crate::store::{MatchRecord, SeatRec, Store, StoreError, StoreStatus};
 
 /// How much time each player has. Both start with `initial_ms`. `increment_ms` is added after each of their moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1063,7 +1065,8 @@ impl MatchRegistry {
         }
     }
 
-    /// A registry that keeps its records in memory only.
+    /// A registry over the in-memory stand-in, for tests.
+    #[cfg(any(test, feature = "test-doubles"))]
     pub fn volatile(config: &MatchConfig) -> MatchRegistry {
         MatchRegistry::new(
             config,
